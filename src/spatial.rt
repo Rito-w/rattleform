@@ -8,6 +8,7 @@ const N: usize = 28;
 pub struct Index<'a> {
     shapes: &'a [Shape],
     lo: V,
+    cut_limit: f64,
     scale: f64,
     offsets: Vec<usize>,
     ids: Vec<u8>,
@@ -84,6 +85,7 @@ impl<'a> Index<'a> {
             shapes,
             lo,
             scale: 1.0 / step,
+            cut_limit: field::cut_limit(shapes),
             offsets,
             ids,
         }
@@ -91,6 +93,9 @@ impl<'a> Index<'a> {
 
     pub fn field(&self, p: V) -> (f64, usize) {
         if self.offsets.len() == 0 {
+            if self.cut_limit >= 0.0 {
+                return field::drilled(self.shapes, p, self.cut_limit);
+            }
             return field::field(self.shapes, p);
         }
         let q = p.sub(self.lo).mul(self.scale);

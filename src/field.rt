@@ -86,14 +86,17 @@ fn max(a: f64, b: f64) -> f64 {
     }
 }
 fn abs(a: f64) -> f64 {
-    if a < 0.0 {
-        -a
-    } else {
-        a
-    }
+    a.abs()
 }
 fn sq(a: f64) -> f64 {
     a * a
+}
+
+#[inline]
+fn cylinder(s: &Shape, radial_squared: f64, axial: f64) -> f64 {
+    let u = radial_squared.sqrt() - s.dims.x + s.round;
+    let v = axial - s.dims.z + s.round;
+    (sq(max(0.0, u)) + sq(max(0.0, v))).sqrt() + min(0.0, max(u, v)) - s.round
 }
 
 // q is in the local coordinate frame. Box and cylinder fillets go inwards.
@@ -113,9 +116,7 @@ fn distance(s: &Shape, offset: V) -> f64 {
         return outside + min(0.0, max(u, max(v, w))) - s.round;
     }
     if s.kind == 2 {
-        let u = (x * x + y * y).sqrt() - d.x + s.round;
-        let v = abs(z) - d.z + s.round;
-        return (sq(max(0.0, u)) + sq(max(0.0, v))).sqrt() + min(0.0, max(u, v)) - s.round;
+        return cylinder(s, x * x + y * y, abs(z));
     }
     if s.kind == 3 {
         return (sq((x * x + y * y).sqrt() - d.x) + z * z).sqrt() - d.y;
@@ -235,4 +236,55 @@ pub fn candidates(shapes: &[Shape], p: V, r: f64, ids: &mut Vec<u8>) {
         }
         i += 1;
     }
+}
+
+// For short programs with one positive primitive followed only by
+// cylindrical cuts, the maximum possible contribution of any cut is its
+// radius. The axial and radial bounds remain valid for inward fillets
+// and arbitrary orientations, including blind holes and crossing bores.
+pub fn cut_limit(shapes: &[Shape]) -> f64 {
+    let mut limit = 0.0;
+    let mut i = 1;
+    while i < shapes.len() {
+        let s = &shapes[i];
+        if s.op != 1 || s.kind != 2 || s.blend != 0.0 {
+            return -1.0;
+        }
+        limit = max(limit, s.dims.x);
+        i += 1;
+    }
+    limit
+}
+
+pub fn drilled(shapes: &[Shape], p: V, limit: f64) -> (f64, usize) {
+    let base = &shapes[0];
+    let mut d = distance(base, p.sub(base.center));
+    let mut m = base.mat;
+    if d >= limit {
+        return (d, m);
+    }
+    let mut i = 1;
+    while i < shapes.len() {
+        let s = &shapes[i];
+        i += 1;
+        let r = s.dims.x - d;
+        if r <= 0.0 {
+            continue;
+        }
+        let v = p.sub(s.center);
+        let axial = v.dot(s.c).abs();
+        if axial > s.dims.z - d {
+            continue;
+        }
+        let radial = sq(v.dot(s.a)) + sq(v.dot(s.b));
+        if radial > r * r {
+            continue;
+        }
+        let cut = -cylinder(s, radial, axial);
+        if cut > d {
+            d = cut;
+            m = s.mat;
+        }
+    }
+    (d, m)
 }

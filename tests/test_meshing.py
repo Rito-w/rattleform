@@ -124,6 +124,29 @@ class Meshing(unittest.TestCase):
         bad = call("examples/plate.json", "--segments", "21", success=False)
         self.assertIn("segments", bad["error"])
 
+    def test_short_cut_program_matches_general_field(self):
+        # A distant box changes the evaluation path but cannot affect the
+        # solid or any sampled ray. Exercise tilted, filleted and blind cuts.
+        base = dict(type="box", size=[3, 2, 0.8], round=0.2, rotate=[18, 5, 20])
+        drills = [
+            dict(type="cylinder", op="cut", height=1.7, radius=0.42, rotate=[-34, 7, 18]),
+            dict(
+                type="cylinder", op="cut", height=0.6, radius=0.35, at=[0.3, 0.21, 0.25], round=0.1
+            ),
+        ]
+        far = dict(type="box", op="cut", size=[1, 1, 1], at=[50, 60, 70])
+        image = self.file.with_suffix(".png")
+        results = []
+        for extra in ([], [far]):
+            data = Scene(scene(base, *drills, *extra))
+            execute(
+                data,
+                dict(png=image, glb=self.file, grid=36, size=[100, 80], jobs=1),
+                worker=self.worker,
+            )
+            results.append((image.read_bytes(), self.file.read_bytes()))
+        self.assertEqual(results[0], results[1])
+
     def test_all_mixed_cube_masks(self):
         # Give every selected corner a disjoint ball. A one-cell empty
         # margin closes the surface even for a four-crossing shared face.
