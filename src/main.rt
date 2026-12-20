@@ -1,0 +1,124 @@
+// Private little-endian protocol with the validating JSON front end.
+// One request per process. An incomplete or oversized frame is an error.
+mod field;
+mod render;
+mod mesh;
+mod slot;
+
+use field::{Shape, V};
+use render::Material;
+use std::io;
+
+#[derive(Drop)]
+struct Cursor<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn word(&mut self) -> u32 {
+        let i = self.pos;
+        self.pos += 4;
+        u32::from_le_bytes([self.buf[i], self.buf[i+1], self.buf[i+2], self.buf[i+3]])
+    }
+    fn float(&mut self) -> f64 {
+        let lo = self.word() as u64;
+        let hi = self.word() as u64;
+        f64::from_bits(lo | (hi << 32))
+    }
+    fn vec3(&mut self) -> V {
+        V { x:self.float(), y:self.float(), z:self.float() }
+    }
+}
+
+#[unconfined]
+fn send(data: &[u8]) -> u8 {
+    let mut i = 0;
+    while i < data.len() {
+        match io::write(1, &data[i..]) {
+            Ok(0) => return 3,
+            Ok(n) => i += n,
+            Err(_) => return 3,
+        }
+    }
+    0
+}
+
+#[unconfined]
+fn process(input: &[u8]) -> u8 {
+    if input.len() < 16 { return 2; }
+    let mut r = Cursor { buf: input, pos: 0 };
+    if r.word() != 0x31304652 { return 2; } // RF01
+    let mode = r.word();
+    let count = r.word() as usize;
+    let palette = r.word() as usize;
+    if mode > 2 || count == 0 || count > 256 || palette == 0 || palette > 256 { return 2; }
+    let extra = if mode == 0 { 132 } else if mode == 1 { 44 } else { 24 };
+    if input.len() != 16 + palette*40 + count*156 + extra { return 2; }
+    let mut materials = Vec::new();
+    let mut i = 0;
+    while i < palette {
+        materials.push(Material { color:r.vec3(), metal:r.float(), rough:r.float() });
+        i += 1;
+    }
+    let mut shapes = Vec::new();
+    i = 0;
+    while i < count {
+        let s = Shape {
+            kind:r.word(), op:r.word(), mat:r.word() as usize,
+            center:r.vec3(), a:r.vec3(), b:r.vec3(), c:r.vec3(),
+            dims:r.vec3(), round:r.float(), blend:r.float(), bound:r.float(),
+        };
+        if s.mat >= palette || s.op > 2 || s.kind > 5 || (i == 0 && s.op != 0) { return 2; }
+        shapes.push(s);
+        i += 1;
+    }
+    if mode == 0 {
+        let eye = r.vec3();
+        let target = r.vec3();
+        let light = r.vec3();
+        let bg = r.vec3();
+        let floor = r.float();
+        let fov = r.float();
+        let w = r.word() as usize;
+        let h = r.word() as usize;
+        let aa = r.word() as usize;
+        let y0 = r.word() as usize;
+        let y1 = r.word() as usize;
+        if w == 0 || h == 0 || w > 4096 || h > 4096 || aa == 0 || aa > 4 ||
+            y0 >= y1 || y1 > h || fov < 5.0 || fov > 120.0 { return 2; }
+        let pixels = render::render(&shapes,&materials,eye,target,light,bg,floor,fov,w,h,aa,y0,y1);
+        return send(&pixels);
+    }
+    if mode == 1 {
+        let lo = r.vec3();
+        let step = r.float();
+        let nx = r.word() as usize;
+        let ny = r.word() as usize;
+        let nz = r.word() as usize;
+        if !(step > 0.0) || nx > 200 || ny > 200 || nz > 200 { return 2; }
+        let buf = mesh::extract(&shapes,lo,step,nx,ny,nz);
+        return send(&buf);
+    }
+    let (d,m) = field::field(&shapes,r.vec3());
+    let mut reply = Vec::new();
+    reply.extend_from_slice(&d.to_bits().to_le_bytes());
+    reply.extend_from_slice(&(m as u32).to_le_bytes());
+    send(&reply)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut input = Vec::new();
+    let mut block = [0u8; 4096];
+    loop {
+        match io::read(0, &mut block) {
+            Ok(0) => return process(&input),
+            Ok(n) => {
+                if input.len() + n > 51000 { return 2; }
+                input.extend_from_slice(&block[..n]);
+            }
+            Err(_) => return 3,
+        }
+    }
+}

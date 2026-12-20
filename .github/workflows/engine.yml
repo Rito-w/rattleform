@@ -1,0 +1,20 @@
+name: Rattle Linux
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316
+        with:
+          commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          cache-proofs: 'false'
+          swap-gb: '0'
+      - run: python3 tools/build.py "$RATTLE_WORKSPACE/.."
+      - run: python3 -m unittest discover -s tests -v
+      - run: ./rf examples/submarine.json --glb out/submarine.glb --png out/submarine.png --size 240 160

@@ -1,0 +1,262 @@
+// Sphere tracing with a finite studio rig. All lighting happens in linear RGB.
+// The display transfer is approximated by a square root, inverted on input.
+use crate::field::{field, normal, Shape, V};
+
+#[derive(Clone, Copy)]
+pub struct Material {
+    pub color: V,
+    pub metal: f64,
+    pub rough: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Studio {
+    light: V,
+    rim: V,
+    fill: V,
+    bg: V,
+    floor: f64,
+    span: f64,
+    pixel: f64,
+}
+
+fn rgb(x: f64, y: f64, z: f64) -> V {
+    V { x, y, z }
+}
+
+fn product(a: V, b: V) -> V {
+    rgb(a.x * b.x, a.y * b.y, a.z * b.z)
+}
+
+fn mix(a: V, b: V, t: f64) -> V {
+    a.mul(1.0 - t).add(b.mul(t))
+}
+
+fn min_f(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+fn max_f(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+fn sat(x: f64) -> f64 {
+    min_f(max_f(x, 0.0), 1.0)
+}
+
+fn smooth(x: f64) -> f64 {
+    let t = sat(x);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn square(x: f64) -> f64 {
+    x * x
+}
+
+// Compare an expanding cone towards the key light with the nearest clearance.
+// Offsetting by the normal avoids self-intersections at grazing angles.
+fn visibility(shapes: &[Shape], p: V, n: V, rig: Studio, eps: f64) -> f64 {
+    let start = p.add(n.mul(eps * 4.0));
+    let mut t = max_f(eps * 5.0, rig.span * 0.001);
+    let mut vis = 1.0;
+    let mut i = 0;
+    while i < 32 && t < rig.span * 1.6 {
+        let d = field(shapes, start.add(rig.light.mul(t))).0;
+        if d < eps {
+            return 0.0;
+        }
+        vis = min_f(vis, 2.9 * d / t);
+        t += max_f(d, t * 0.10);
+        i += 1;
+    }
+    smooth(vis)
+}
+
+// A short probe sees narrow seams. Longer probes progressively darken cavities.
+fn ambient(shapes: &[Shape], p: V, n: V, rig: Studio) -> f64 {
+    let mut t = rig.span * 0.004;
+    let mut lost = 0.0;
+    let mut i = 0;
+    while i < 4 {
+        let q = p.add(n.mul(t));
+        let mut gap = field(shapes, q).0;
+        if rig.floor > -10000.0 {
+            gap = min_f(gap, q.z - rig.floor);
+        }
+        lost += sat(1.0 - gap / t);
+        t *= 3.0;
+        i += 1;
+    }
+    1.0 - 0.89 * smooth(lost * 0.26)
+}
+
+// Compact approximation of a softbox reflected by a rough surface.
+// Use chord length to avoid trigonometry and keep the highlight finite.
+fn lobe(reflected: V, light: V, width: f64) -> f64 {
+    let d = max_f(0.0, 2.0 - 2.0 * reflected.dot(light));
+    1.0 / square(1.0 + d / square(width))
+}
+
+fn surface(shapes: &[Shape], p: V, ray: V, m: Material, rig: Studio, eps: f64) -> V {
+    let n = normal(shapes, p, eps);
+    let eye = ray.mul(-1.0);
+    let frontal = sat(n.dot(eye));
+    let reflected = ray.add(n.mul(2.0 * frontal));
+    let ao = ambient(shapes, p, n, rig);
+    let cosine = sat(n.dot(rig.light));
+    let lit = if cosine > 0.0 {
+        visibility(shapes, p, n, rig, eps) * smooth(cosine * 8.0)
+    } else {
+        0.0
+    };
+
+    // Warm directed key, cool bounce and a grazing back light.
+    let albedo = product(m.color, m.color);
+    let key = rgb(1.00, 0.94, 0.86);
+    let cool = rgb(0.69, 0.83, 1.00);
+    let white = rgb(1.0, 1.0, 1.0);
+    let sky = sat(n.z * 0.5 + 0.5);
+    let diffuse = white.mul(0.08 + 0.17 * sky)
+        .add(cool.mul(0.27 * sat(n.dot(rig.fill))))
+        .add(cool.mul(0.82 * square(sat(n.dot(rig.rim)))))
+        .add(rig.bg.mul(0.10 * (1.0 - sky)))
+        .mul(ao)
+        .add(key.mul(1.07 * lit * cosine));
+    let body = product(diffuse, albedo).mul(1.0 - m.metal * 0.84);
+
+    let r = m.rough;
+    let fresnel = square(square(1.0 - frontal)) * (1.0 - frontal);
+    let coat = mix(white.mul(0.04), albedo, m.metal);
+    let tint = mix(coat, white, fresnel * (1.0 - 0.65 * r));
+    let key_spot = lobe(reflected, rig.light, 0.13 + r * 0.75);
+    let rim_spot = lobe(reflected, rig.rim, 0.14 + r * 0.52);
+    let fill_spot = lobe(reflected, rig.fill, 0.32 + r * 0.81);
+    let strip = smooth((reflected.z + 0.03 + r * 0.4) / (0.03 + r * 0.8));
+    let studio = mix(rig.bg.mul(0.15), white.mul(0.52), strip)
+        .add(white.mul(0.025 + 0.080 * sky))
+        .add(cool.mul((3.5 * rim_spot + 1.22 * fill_spot) / (0.6 + r * 3.0)))
+        .mul(ao)
+        .add(key.mul(lit * key_spot * 7.5 / (0.58 + r * r * 10.0)));
+    let sheen = 1.0 - smooth(r * 1.3);
+    let glint = white.mul(sheen * (lit * key_spot + (rim_spot + fill_spot) * ao) * 0.12);
+    body.add(product(tint, studio)).add(glint)
+}
+
+fn background(rig: Studio, u: f64, v: f64) -> V {
+    let edge = sat((u * u + v * v) * 0.43);
+    let glow = sat(0.74 + 0.18 * v - 0.43 * edge - 0.18 * u);
+    rig.bg.mul(0.54 + glow * 0.74)
+        .add(rgb(0.010, 0.015, 0.025).mul(glow * glow))
+}
+
+fn trace(shapes: &[Shape], materials: &[Material], rig: Studio, eye: V, ray: V, bg: V) -> V {
+    let mut far = rig.span * 8.0;
+    let mut ground = false;
+    if rig.floor > -10000.0 && ray.z < -0.00001 && eye.z > rig.floor {
+        let plane = (rig.floor - eye.z) / ray.z;
+        if plane < far {
+            far = plane;
+            ground = true;
+        }
+    }
+
+    let mut t = 0.0;
+    let mut i = 0;
+    while i < 144 && t < far {
+        let p = eye.add(ray.mul(t));
+        let hit = field(shapes, p);
+        let eps = max_f(rig.span * 0.000002, rig.pixel * t * 0.12);
+        if hit.0 <= eps {
+            return surface(shapes, p, ray, materials[hit.1], rig, eps);
+        }
+        t += hit.0 * 0.96;
+        i += 1;
+    }
+    if ground && far < rig.span * 3.0 {
+        let p = eye.add(ray.mul(far));
+        let eps = max_f(rig.span * 0.000005, rig.pixel * far * 0.10);
+        let up = rgb(0.0, 0.0, 1.0);
+        let ao = ambient(shapes, p, up, rig);
+        let vis = visibility(shapes, p, up, rig, eps);
+        let fade = smooth((far / rig.span - 1.6) / 1.4);
+        let value = (0.62 + 0.38 * vis) * ao;
+        return bg.mul(value + fade * (1.0 - value));
+    }
+    bg
+}
+
+fn display(v: f64) -> u8 {
+    // Soft shoulder above diffuse white, preserving contrast in the midtones.
+    let mapped = if v > 0.72 {
+        1.0 - 0.28 / (1.0 + (v - 0.72) / 0.28)
+    } else {
+        v
+    };
+    (sat(mapped).sqrt() * 255.0 + 0.5) as u8
+}
+
+fn half_height(fov: f64) -> f64 {
+    // tan(fov/2) via a continued fraction on the camera's field-of-view range.
+    let x = fov * 0.008726646259971648;
+    let s = x * x;
+    let d = 5.0 - s / (7.0 - s / (9.0 - s / 11.0));
+    x / (1.0 - s / (3.0 - s / d))
+}
+
+/// Perspective camera, vertical field of view in degrees. Render rows [y0, y1)
+/// top to bottom in the full w by h image, so independent strips can be joined.
+/// AA is the number of subpixels on each axis. All samples use the same light.
+pub fn render(
+    shapes: &[Shape], materials: &[Material], eye: V, target: V, light: V, bg: V,
+    floor: f64, fov: f64, w: usize, h: usize, aa: usize,
+    y0: usize, y1: usize,
+) -> Vec<u8> {
+    let forward = target.sub(eye).unit();
+    let pole = if square(forward.z) > 0.99999 {
+        rgb(0.0, 1.0, 0.0)
+    } else {
+        rgb(0.0, 0.0, 1.0)
+    };
+    let right = forward.cross(pole).unit();
+    let up = right.cross(forward).unit();
+    let height = half_height(fov);
+    let rig = Studio {
+        light: light.unit(),
+        fill: right.mul(0.94).add(up.mul(0.14)).sub(forward.mul(0.48)).unit(),
+        rim: forward.mul(0.86).add(up.mul(0.62)).add(right.mul(0.55)).unit(),
+        bg: product(bg, bg),
+        floor,
+        span: target.sub(eye).length(),
+        pixel: height * 2.0 / ((h * aa) as f64),
+    };
+    let mut pixels = Vec::with_capacity(w * (y1 - y0) * 3);
+    let mut y = y0;
+    while y < y1 {
+        let mut x = 0;
+        while x < w {
+            let mut sum = rgb(0.0, 0.0, 0.0);
+            let mut sy = 0;
+            while sy < aa {
+                let mut sx = 0;
+                while sx < aa {
+                    let px = x as f64 + (sx as f64 + 0.5) / aa as f64;
+                    let py = y as f64 + (sy as f64 + 0.5) / aa as f64;
+                    let u = (2.0 * px - w as f64) / h as f64;
+                    let v = 1.0 - 2.0 * py / h as f64;
+                    let ray = forward.add(right.mul(u * height)).add(up.mul(v * height)).unit();
+                    let sky = background(rig, u, v);
+                    sum = sum.add(trace(shapes, materials, rig, eye, ray, sky));
+                    sx += 1;
+                }
+                sy += 1;
+            }
+            let c = sum.mul(1.0 / ((aa * aa) as f64));
+            pixels.push(display(c.x));
+            pixels.push(display(c.y));
+            pixels.push(display(c.z));
+            x += 1;
+        }
+        y += 1;
+    }
+    pixels
+}

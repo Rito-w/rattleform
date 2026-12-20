@@ -1,0 +1,24 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.edge_check.crate.needs use
+  slot-edge_slot-overflow_sub-span-goal,
+  slot-edge_slot-overflow_sub-result-goal,
+  slot-edge_slot-returns-goal,
+  main-edge_slot-requires-goal,
+  main-returns-goal
+
+pub slot-edge_slot-overflow_sub-span {𝓁} : slot-edge_slot-overflow_sub-span-goal {𝓁}
+slot-edge_slot-overflow_sub-span known = grind_qf
+
+pub slot-edge_slot-overflow_sub-result {𝓁} : slot-edge_slot-overflow_sub-result-goal {𝓁}
+slot-edge_slot-overflow_sub-result known = grind_qf
+
+pub slot-edge_slot-returns {𝓁} : slot-edge_slot-returns-goal {𝓁}
+slot-edge_slot-returns known = grind_qf
+
+pub main-edge_slot-requires {𝓁} : main-edge_slot-requires-goal {𝓁}
+main-edge_slot-requires known = grind_qf
+
+pub main-returns {𝓁} : main-returns-goal {𝓁}
+main-returns known = grind_qf

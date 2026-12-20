@@ -1,0 +1,8 @@
+mod slot;
+
+#[total]
+fn main() -> u8
+    ensures { result ≡ 0 }
+{
+    slot::edge_slot(2, 3)
+}

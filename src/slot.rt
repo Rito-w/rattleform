@@ -1,0 +1,9 @@
+/// Select one of the seven outgoing edge slots at a lattice corner.
+#[total]
+pub fn edge_slot(lo: u8, hi: u8) -> u8
+    requires { lo < hi × hi < 8 }
+    ensures { (result + 1 + lo ≡ hi) × (result < 7) }
+{
+    let span = hi - lo;
+    span - 1
+}

@@ -1,0 +1,16 @@
+{
+  "camera": {"eye":[4.8,-7.2,7.8],"target":[0,0,0.25],"fov":23},
+  "background": "#b8cadc", "floor":0,
+  "materials": {
+    "body":{"color":"#1769bc","metal":0.38,"rough":0.26},
+    "inside":{"color":"#f7b42e","metal":0.53,"rough":0.32}
+  },
+  "shapes":[
+    {"name":"plate","type":"box","size":[4,2.4,0.48],"round":0.16,"at":[0,0,0.24],"material":"body"},
+    {"name":"bore","type":"cylinder","radius":0.55,"height":1.2,"at":[0,0,0.24],"material":"inside","op":"cut"},
+    {"name":"nw","type":"cylinder","radius":0.18,"height":1.2,"at":[-1.5,0.75,0.24],"material":"inside","op":"cut"},
+    {"name":"ne","type":"cylinder","radius":0.18,"height":1.2,"at":[1.5,0.75,0.24],"material":"inside","op":"cut"},
+    {"name":"sw","type":"cylinder","radius":0.18,"height":1.2,"at":[-1.5,-0.75,0.24],"material":"inside","op":"cut"},
+    {"name":"se","type":"cylinder","radius":0.18,"height":1.2,"at":[1.5,-0.75,0.24],"material":"inside","op":"cut"}
+  ]
+}

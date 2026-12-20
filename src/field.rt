@@ -1,0 +1,124 @@
+// Right-handed coordinates. The sign of the field determines solid membership.
+// One evaluator drives ray steps, mesh samples, normals and point queries.
+#[derive(Clone, Copy)]
+pub struct V {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+impl V {
+    pub fn add(self, b: V) -> V {
+        V { x: self.x + b.x, y: self.y + b.y, z: self.z + b.z }
+    }
+    pub fn sub(self, b: V) -> V {
+        V { x: self.x - b.x, y: self.y - b.y, z: self.z - b.z }
+    }
+    pub fn mul(self, k: f64) -> V {
+        V { x: self.x * k, y: self.y * k, z: self.z * k }
+    }
+    pub fn dot(self, b: V) -> f64 {
+        self.x * b.x + self.y * b.y + self.z * b.z
+    }
+    pub fn cross(self, b: V) -> V {
+        V { x: self.y * b.z - self.z * b.y, y: self.z * b.x - self.x * b.z,
+            z: self.x * b.y - self.y * b.x }
+    }
+    pub fn length(self) -> f64 {
+        self.dot(self).sqrt()
+    }
+    pub fn unit(self) -> V {
+        let len = self.length();
+        if len < 1.0e-14 { V { x: 0.0, y: 0.0, z: 1.0 } } else { self.mul(1.0 / len) }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Shape {
+    pub kind: u32,
+    pub op: u32,
+    pub mat: usize,
+    pub center: V,
+    pub a: V,
+    pub b: V,
+    pub c: V,
+    pub dims: V,
+    pub round: f64,
+    pub blend: f64,
+    pub bound: f64,
+}
+
+fn min(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+fn max(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+fn abs(a: f64) -> f64 { if a < 0.0 { -a } else { a } }
+fn sq(a: f64) -> f64 { a * a }
+
+// q is in the local coordinate frame. Box and cylinder fillets go inwards.
+fn distance(s: &Shape, offset: V) -> f64 {
+    let d = s.dims;
+    if s.kind == 0 { return offset.length() - d.x; }
+    let x = offset.dot(s.a);
+    let y = offset.dot(s.b);
+    let z = offset.dot(s.c);
+    if s.kind == 1 {
+        let u = abs(x) - d.x + s.round;
+        let v = abs(y) - d.y + s.round;
+        let w = abs(z) - d.z + s.round;
+        let outside = (sq(max(0.0,u)) + sq(max(0.0,v)) + sq(max(0.0,w))).sqrt();
+        return outside + min(0.0,max(u,max(v,w))) - s.round;
+    }
+    if s.kind == 2 {
+        let u = (x*x + y*y).sqrt() - d.x + s.round;
+        let v = abs(z) - d.z + s.round;
+        return (sq(max(0.0,u)) + sq(max(0.0,v))).sqrt() + min(0.0,max(u,v)) - s.round;
+    }
+    if s.kind == 3 {
+        return (sq((x*x + y*y).sqrt() - d.x) + z*z).sqrt() - d.y;
+    }
+    if s.kind == 4 {
+        return (x*x + y*y + sq(max(0.0,abs(z) - d.z))).sqrt() - d.x;
+    }
+    // A conservative distance bound for an ellipsoid, exact at the surface.
+    ((sq(x/d.x) + sq(y/d.y) + sq(z/d.z)).sqrt() - 1.0) * min(d.x,min(d.y,d.z))
+}
+
+pub fn field(shapes: &[Shape], p: V) -> (f64,usize) {
+    let mut best = 1.0e12;
+    let mut mat = 0;
+    let mut i = 0;
+    while i < shapes.len() {
+        let s = &shapes[i];
+        i += 1;
+        let off = p.sub(s.center);
+        let k = s.blend;
+        // Skip a distant primitive only if it cannot affect the chosen branch.
+        // The scaled ellipsoid field underestimates distance, so never cull it.
+        if s.kind != 5 && s.op != 2 {
+            let limit = s.bound + k + if s.op == 0 { best } else { -best };
+            if limit < 0.0 || off.dot(off) > limit*limit { continue; }
+        }
+        let v = distance(s,off);
+        let new = if s.op == 1 { -v } else { v };
+        let choose = if s.op == 0 { new < best } else { new > best };
+        let mut next = if choose { new } else { best };
+        if choose { mat = s.mat; }
+        if k > 0.0 {
+            let h = max(0.0,k - abs(new - best));
+            let shift = h*h / (4.0*k);
+            next = if s.op == 0 { next - shift } else { next + shift };
+        }
+        best = next;
+    }
+    (best, mat)
+}
+
+pub fn normal(shapes: &[Shape], p: V, eps: f64) -> V {
+    let a = V {x: eps, y: -eps, z: -eps};
+    let b = V {x: -eps, y: -eps, z: eps};
+    let c = V {x: -eps, y: eps, z: -eps};
+    let d = V {x: eps, y: eps, z: eps};
+    a.mul(field(shapes,p.add(a)).0)
+        .add(b.mul(field(shapes,p.add(b)).0))
+        .add(c.mul(field(shapes,p.add(c)).0))
+        .add(d.mul(field(shapes,p.add(d)).0)).unit()
+}
