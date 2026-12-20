@@ -1,0 +1,204 @@
+//! Continuous field checks for a point or a sphere moving on a line.
+//! A clear interval uses a Lipschitz lower bound. A blocked result includes
+//! an evaluated interior point of the solid inside the swept sphere.
+//! Contact, inconclusive distance estimates and budget exhaustion stay unknown.
+use crate::field::{normal, owner, Shape, V};
+
+pub const CLEAR: u32 = 0;
+pub const BLOCKED: u32 = 1;
+pub const UNCERTAIN: u32 = 2;
+
+#[derive(Clone, Copy)]
+pub struct Check {
+    pub status: u32,
+    pub samples: u32,
+    pub part: usize,
+    pub t: f64,
+    pub value: f64,
+    pub lower: f64,
+    pub witness: V,
+    pub inside: f64,
+}
+
+fn test_point(shapes: &[Shape], p: V, guard: f64, result: &mut Check) -> bool {
+    let (f, id) = owner(shapes, p);
+    if f < -guard {
+        result.status = BLOCKED;
+        result.witness = p;
+        result.inside = f;
+        result.part = id;
+        true
+    } else {
+        false
+    }
+}
+
+fn inspect(shapes: &[Shape], p: V, t: f64, r: f64, guard: f64, result: &mut Check) -> f64 {
+    let (f, id) = owner(shapes, p);
+    result.samples += 1;
+    if f < result.value {
+        result.t = t;
+        result.value = f;
+        result.part = id;
+    }
+    if f >= r - guard {
+        return f;
+    }
+    if f < -guard {
+        result.status = BLOCKED;
+        result.witness = p;
+        result.inside = f;
+        result.part = id;
+    } else if r > 2.0 * guard {
+        // A small positive field can underestimate the true distance. Find
+        // an actual overlap before rejecting a conservative near miss.
+        let n = normal(shapes, p, r * 0.0001);
+        let reach = r - guard;
+        let depth = if f > 0.0 { f } else { 0.0 };
+        let mut i = 0;
+        while i < 3 {
+            let dir = if i == 0 {
+                n
+            } else if i == 1 {
+                V {
+                    x: 1.0,
+                    y: 0.0,
+                    z: 0.0,
+                }
+            } else {
+                V {
+                    x: 0.0,
+                    y: 1.0,
+                    z: 0.0,
+                }
+            };
+            let mut step = if i == 0 {
+                depth + (reach - depth) * 0.1
+            } else {
+                reach
+            };
+            let mut j = 0;
+            while j < 2 {
+                if test_point(shapes, p.sub(dir.mul(step)), guard, result)
+                    || test_point(shapes, p.add(dir.mul(step)), guard, result)
+                {
+                    break;
+                }
+                if i != 0 {
+                    break;
+                }
+                step = reach;
+                j += 1;
+            }
+            if result.status == BLOCKED {
+                break;
+            }
+            i += 1;
+        }
+        if result.status != BLOCKED {
+            let offset = V {
+                x: 0.0,
+                y: 0.0,
+                z: reach,
+            };
+            if !test_point(shapes, p.add(offset), guard, result) {
+                test_point(shapes, p.sub(offset), guard, result);
+            }
+        }
+    }
+    if result.status == BLOCKED {
+        result.t = t;
+        result.value = f;
+    }
+    f
+}
+
+pub fn sweep(shapes: &[Shape], start: V, end: V, radius: f64) -> Check {
+    let line = end.sub(start);
+    let length = line.length();
+    let guard = 1.0e-9 * (1.0 + length + radius);
+    let threshold = radius + guard;
+    let mut result = Check {
+        status: CLEAR,
+        samples: 0,
+        part: 0,
+        t: 0.0,
+        value: 1.0e12,
+        lower: 1.0e12,
+        witness: start,
+        inside: 0.0,
+    };
+    let a = inspect(shapes, start, 0.0, radius, guard, &mut result);
+    if result.status == BLOCKED {
+        return result;
+    }
+    if length == 0.0 {
+        result.lower = a - threshold;
+        if result.lower <= 0.0 {
+            result.status = UNCERTAIN;
+        }
+        return result;
+    }
+    let b = inspect(shapes, end, 1.0, radius, guard, &mut result);
+    if result.status == BLOCKED {
+        return result;
+    }
+
+    // For an interval of length L and endpoint fields f,g, every value
+    // is at least (f+g-L)/2. Refine only when that bound is insufficient.
+    let mut stack = [(0.0, 0.0, 0.0, 0.0); 42];
+    stack[0] = (0.0, 1.0, a, b);
+    let mut count = 1;
+    while count != 0 {
+        count -= 1;
+        let (lo, hi, f, g) = stack[count];
+        let span = (hi - lo) * length;
+        let bound = (f + g - span) * 0.5 - threshold;
+        if bound > 0.0 {
+            if bound < result.lower {
+                result.lower = bound;
+            }
+            continue;
+        }
+        if result.samples >= 2049 || count + 2 > stack.len() {
+            result.status = UNCERTAIN;
+            return result;
+        }
+        let t = (lo + hi) * 0.5;
+        let m = inspect(shapes, start.add(line.mul(t)), t, radius, guard, &mut result);
+        if result.status == BLOCKED {
+            return result;
+        }
+        // Exact tangency, or a field which cannot establish separation.
+        // Retain the uncertainty but keep looking for a witness elsewhere.
+        if span <= guard || ((f <= threshold || g <= threshold || m <= threshold) && hi - lo <= 0.015625) {
+            result.status = UNCERTAIN;
+            continue;
+        }
+        stack[count] = (t, hi, m, g);
+        stack[count + 1] = (lo, t, f, m);
+        count += 2;
+    }
+    result
+}
+
+pub fn write_float(out: &mut Vec<u8>, value: f64) {
+    out.extend_from_slice(&value.to_bits().to_le_bytes());
+}
+
+pub fn write_point(out: &mut Vec<u8>, p: V) {
+    write_float(out, p.x);
+    write_float(out, p.y);
+    write_float(out, p.z);
+}
+
+pub fn write_check(out: &mut Vec<u8>, result: Check) {
+    out.extend_from_slice(&result.status.to_le_bytes());
+    out.extend_from_slice(&result.samples.to_le_bytes());
+    out.extend_from_slice(&(result.part as u32).to_le_bytes());
+    write_float(out, result.t);
+    write_float(out, result.value);
+    write_float(out, result.lower);
+    write_point(out, result.witness);
+    write_float(out, result.inside);
+}

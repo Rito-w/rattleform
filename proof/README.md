@@ -1,4 +1,14 @@
-# Why seven cache slots suffice
+# Two small Rattle proofs
+
+The engine builds with `--unproved`. These checks import the production functions into standalone harnesses. They cover integer operations under stated preconditions. Geometry, floating point, path planning, call sites in the full engine and generated machine code are outside their scope.
+
+## Compact GLB indices
+
+A glTF triangle index must avoid the reserved 16-bit value 65,535. For a mesh with `index < count < 65536`, the [production conversion](../src/index.rt) returns the original index as a `u16` and the result is strictly below 65,535. The [proof](Index.antt) checks the cast, the return contract and the [boundary example](index_check.rt). The [writer](../src/buffer.rt) checks the index against the vertex count before calling this helper.
+
+As a negative control, replacing the body by `(index + 1) as u16` in a temporary copy failed the return contract for `index = 0` and `count = 1`.
+
+## Why seven cache slots suffice
 
 Marching tetrahedra reuses a vertex whenever two cells cut the same grid
 edge. The three bits of a corner ID select the X, Y and Z offsets. For
@@ -29,6 +39,9 @@ RT=/path/to/rattle
 python3.12 "$RT/rattle/bootstrap/macos/rattle-macos" prove proof/edge_check.rt \
   --proof Lib.antt=proof/Lib.antt -j 3 -o build/edge_check
 ./build/edge_check
+python3.12 "$RT/rattle/bootstrap/macos/rattle-macos" prove proof/index_check.rt \
+  --proof Lib.antt=proof/Index.antt -j 3 -o build/index_check
+./build/index_check
 ```
 
 Expect `theorem PROVED`, `VERDICT PASSED` and exit code zero.

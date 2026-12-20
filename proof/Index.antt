@@ -1,0 +1,20 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.index_check.crate.needs use
+  index-compact-cast-result-goal,
+  index-compact-returns-goal,
+  main-compact-requires-goal,
+  main-returns-goal
+
+pub index-compact-cast-result {𝓁} : index-compact-cast-result-goal {𝓁}
+index-compact-cast-result known = grind_qf
+
+pub index-compact-returns {𝓁} : index-compact-returns-goal {𝓁}
+index-compact-returns known = grind_qf
+
+pub main-compact-requires {𝓁} : main-compact-requires-goal {𝓁}
+main-compact-requires known = grind_qf
+
+pub main-returns {𝓁} : main-returns-goal {𝓁}
+main-returns known = grind_qf

@@ -1,0 +1,133 @@
+//! Conservative local subsets of an ordered CSG program. Filtering uses
+//! the field at each bin center and a bound over its entire circumsphere.
+use crate::field::{self, Shape, V};
+
+const N: usize = 28;
+
+#[derive(Drop)]
+pub struct Index<'a> {
+    shapes: &'a [Shape],
+    lo: V,
+    scale: f64,
+    offsets: Vec<usize>,
+    ids: Vec<u8>,
+}
+
+impl<'a> Index<'a> {
+    pub fn new(shapes: &'a [Shape], enable: bool) -> Index<'a> {
+        let mut lo = V {
+            x: 1.0e9,
+            y: 1.0e9,
+            z: 1.0e9,
+        };
+        let mut hi = lo.mul(-1.0);
+        let mut i = 0;
+        while i < shapes.len() {
+            let s = &shapes[i];
+            if s.op == 0 {
+                let p = s.center;
+                let d = s.bound;
+                if lo.x > p.x - d {
+                    lo.x = p.x - d;
+                }
+                if lo.y > p.y - d {
+                    lo.y = p.y - d;
+                }
+                if lo.z > p.z - d {
+                    lo.z = p.z - d;
+                }
+                if hi.x < p.x + d {
+                    hi.x = p.x + d;
+                }
+                if hi.y < p.y + d {
+                    hi.y = p.y + d;
+                }
+                if hi.z < p.z + d {
+                    hi.z = p.z + d;
+                }
+            }
+            i += 1;
+        }
+        let center = lo.add(hi).mul(0.5);
+        let size = hi.sub(lo);
+        let mut width = size.x;
+        if size.y > width {
+            width = size.y;
+        }
+        if size.z > width {
+            width = size.z;
+        }
+        width *= 1.25;
+        lo = center.sub(V {
+            x: width * 0.5,
+            y: width * 0.5,
+            z: width * 0.5,
+        });
+        let step = width / N as f64;
+        let mut offsets = Vec::new();
+        let mut ids = Vec::new();
+        if enable && shapes.len() >= 10 {
+            i = 0;
+            while i < N * N * N {
+                let coord = V {
+                    x: (i % N) as f64 + 0.5,
+                    y: ((i / N) % N) as f64 + 0.5,
+                    z: (i / (N * N)) as f64 + 0.5,
+                };
+                offsets.push(ids.len());
+                field::candidates(shapes, lo.add(coord.mul(step)), step * 0.867 + 1.0e-10, &mut ids);
+                i += 1;
+            }
+            offsets.push(ids.len());
+        }
+        Index {
+            shapes,
+            lo,
+            scale: 1.0 / step,
+            offsets,
+            ids,
+        }
+    }
+
+    pub fn field(&self, p: V) -> (f64, usize) {
+        if self.offsets.len() == 0 {
+            return field::field(self.shapes, p);
+        }
+        let q = p.sub(self.lo).mul(self.scale);
+        let n = N as f64;
+        if q.x < 0.0 || q.y < 0.0 || q.z < 0.0 || q.x >= n || q.y >= n || q.z >= n {
+            return field::field(self.shapes, p);
+        }
+        let i = q.x as usize + N * (q.y as usize + N * (q.z as usize));
+        let (d, k) = field::evaluate(self.shapes, p, &self.ids[self.offsets[i]..self.offsets[i + 1]]);
+        (d, self.shapes[k].mat)
+    }
+
+    pub fn normal(&self, p: V, eps: f64) -> V {
+        let a = V {
+            x: eps,
+            y: -eps,
+            z: -eps,
+        };
+        let b = V {
+            x: -eps,
+            y: -eps,
+            z: eps,
+        };
+        let c = V {
+            x: -eps,
+            y: eps,
+            z: -eps,
+        };
+        let d = V {
+            x: eps,
+            y: eps,
+            z: eps,
+        };
+        a.mul(self.field(p.add(a)).0)
+            .add(b.mul(self.field(p.add(b)).0))
+            .add(c.mul(self.field(p.add(c)).0))
+            .add(d.mul(self.field(p.add(d)).0))
+            .unit()
+    }
+}

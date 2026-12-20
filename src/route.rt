@@ -1,0 +1,249 @@
+//! Bounded, deterministic search for a moving sphere. Every accepted edge,
+//! including every shortcut, must pass the same continuous sweep as the CLI.
+use crate::field::{owner, Shape, V};
+use crate::query::{self, sweep, BLOCKED, CLEAR};
+
+#[derive(Clone, Copy)]
+struct Node {
+    point: V,
+    parent: usize,
+}
+
+// Low-discrepancy samples cover the line's neighborhood without a random seed.
+fn radical(mut index: usize, base: usize) -> f64 {
+    let scale = 1.0 / base as f64;
+    let mut place = scale;
+    let mut result = 0.0;
+    while index > 0 {
+        result += (index % base) as f64 * place;
+        index /= base;
+        place *= scale;
+    }
+    result
+}
+
+fn connect(shapes: &[Shape], tree: &[Node], p: V, r: f64) -> usize {
+    let mut nearest = 0;
+    let mut best = 1.0e20;
+    let mut i = 0;
+    while i < tree.len() {
+        let delta = tree[i].point.sub(p);
+        let d = delta.dot(delta);
+        if d < best {
+            nearest = i;
+            best = d;
+        }
+        i += 1;
+    }
+    if sweep(shapes, tree[nearest].point, p, r).status == CLEAR {
+        return nearest;
+    }
+    if nearest != 0 && sweep(shapes, tree[0].point, p, r).status == CLEAR {
+        return 0;
+    }
+    tree.len()
+}
+
+fn chain(tree: &[Node], mut i: usize, path: &mut Vec<V>) {
+    loop {
+        path.push(tree[i].point);
+        if i == 0 {
+            break;
+        }
+        i = tree[i].parent;
+    }
+}
+
+fn shortcut(shapes: &[Shape], path: &[V], r: f64, out: &mut Vec<V>) {
+    let mut i = 0;
+    out.push(path[0]);
+    while i + 1 < path.len() {
+        let mut j = path.len() - 1;
+        while j > i + 1 && sweep(shapes, path[i], path[j], r).status != CLEAR {
+            j -= 1;
+        }
+        out.push(path[j]);
+        i = j;
+    }
+}
+
+fn search(shapes: &[Shape], start: V, end: V, r: f64, out: &mut Vec<V>) -> (u32, u32) {
+    let a = sweep(shapes, start, start, r).status;
+    let b = sweep(shapes, end, end, r).status;
+    if a == BLOCKED {
+        return (2, 0);
+    }
+    if b == BLOCKED {
+        return (3, 0);
+    }
+    if a != CLEAR || b != CLEAR {
+        return (4, 0);
+    }
+    let mut front = Vec::new();
+    let mut back = Vec::new();
+    front.push(Node {
+        point: start,
+        parent: 0,
+    });
+    back.push(Node {
+        point: end,
+        parent: 0,
+    });
+    let line = end.sub(start);
+    let dir = line.unit();
+    let up = if dir.z.abs() > 0.9 {
+        V {
+            x: 0.0,
+            y: 1.0,
+            z: 0.0,
+        }
+    } else {
+        V {
+            x: 0.0,
+            y: 0.0,
+            z: 1.0,
+        }
+    };
+    let side = dir.cross(up).unit();
+    let lift = side.cross(dir);
+    let span = line.length() + r * 2.0;
+    let mut i = 0;
+    while i < 768 {
+        i += 1;
+        let (t, x, y) = if i <= 24 {
+            // Try small single-bend paths first in four orthogonal directions.
+            let d = [0.06, 0.12, 0.20, 0.32, 0.5, 0.8][(i - 1) / 4];
+            match (i - 1) % 4 {
+                0 => (0.5, d, 0.0),
+                1 => (0.5, -d, 0.0),
+                2 => (0.5, 0.0, d),
+                _ => (0.5, 0.0, -d),
+            }
+        } else {
+            let scale = if i <= 192 {
+                0.35
+            } else if i <= 480 {
+                0.8
+            } else {
+                1.6
+            };
+            let k = i - 24;
+            (
+                radical(k, 2) * (1.0 + scale) - 0.5 * scale,
+                (radical(k, 3) * 2.0 - 1.0) * scale,
+                (radical(k, 5) * 2.0 - 1.0) * scale,
+            )
+        };
+        let p = start
+            .add(line.mul(t))
+            .add(side.mul(x * span))
+            .add(lift.mul(y * span));
+        if p.x.abs() > 1000.0
+            || p.y.abs() > 1000.0
+            || p.z.abs() > 1000.0
+            || owner(shapes, p).0 <= r + 1.0e-9
+        {
+            continue;
+        }
+        let l = connect(shapes, &front, p, r);
+        let h = connect(shapes, &back, p, r);
+        if l < front.len() && h < back.len() {
+            let mut prefix = Vec::new();
+            let mut path = Vec::new();
+            chain(&front, l, &mut prefix);
+            let mut j = prefix.len();
+            while j > 0 {
+                j -= 1;
+                path.push(prefix[j]);
+            }
+            path.push(p);
+            chain(&back, h, &mut path);
+            shortcut(shapes, &path, r, out);
+            return (1, i as u32);
+        }
+        if l < front.len() {
+            front.push(Node { point: p, parent: l });
+        }
+        if h < back.len() {
+            back.push(Node { point: p, parent: h });
+        }
+    }
+    (5, 768)
+}
+
+fn mix(a: V, b: V, t: f64) -> V {
+    a.mul(1.0 - t).add(b.mul(t))
+}
+
+// Replace sharp corners by polygonal samples of a quadratic curve. The
+// camera or actor follows the checked chords, never an unchecked spline.
+fn rounded(shapes: &[Shape], path: &[V], r: f64) -> Vec<V> {
+    let mut out = Vec::new();
+    if path.len() < 3 || path.len() > 32 {
+        return out;
+    }
+    let mut fraction = 0.45;
+    while fraction >= 0.05 {
+        out.truncate(0);
+        out.push(path[0]);
+        let mut i = 1;
+        while i + 1 < path.len() {
+            let a = mix(path[i], path[i - 1], fraction);
+            let b = mix(path[i], path[i + 1], fraction);
+            let mut j = 0;
+            while j <= 12 {
+                let t = j as f64 / 12.0;
+                out.push(mix(mix(a, path[i], t), mix(path[i], b, t), t));
+                j += 1;
+            }
+            i += 1;
+        }
+        out.push(path[path.len() - 1]);
+        i = 1;
+        while i < out.len() {
+            if sweep(shapes, out[i - 1], out[i], r).status != CLEAR {
+                break;
+            }
+            i += 1;
+        }
+        if i == out.len() {
+            return out;
+        }
+        fraction *= 0.5;
+    }
+    Vec::new()
+}
+
+pub fn plan(shapes: &[Shape], start: V, end: V, radius: f64) -> Vec<u8> {
+    let direct = sweep(shapes, start, end, radius);
+    let mut path = Vec::new();
+    let (status, attempts) = if direct.status == CLEAR {
+        path.push(start);
+        path.push(end);
+        (0, 0)
+    } else {
+        search(shapes, start, end, radius, &mut path)
+    };
+    let smooth = rounded(shapes, &path, radius);
+    if smooth.len() > 0 {
+        path = smooth;
+    }
+    let mut out = Vec::new();
+    query::write_check(&mut out, direct);
+    out.extend_from_slice(&status.to_le_bytes());
+    out.extend_from_slice(&attempts.to_le_bytes());
+    out.extend_from_slice(&(path.len() as u32).to_le_bytes());
+    let mut i = 0;
+    while i < path.len() {
+        query::write_point(&mut out, path[i]);
+        if i > 0 {
+            let check = sweep(shapes, path[i - 1], path[i], radius);
+            if check.status != CLEAR {
+                return Vec::new();
+            }
+            query::write_float(&mut out, check.lower);
+        }
+        i += 1;
+    }
+    out
+}

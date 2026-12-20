@@ -1,0 +1,125 @@
+//! Native GLB payload with a 40-byte private header. Interleaved position,
+//! normal and normalized linear RGBA stay aligned for direct buffer views.
+use crate::field::V;
+use crate::render::Material;
+
+pub const TETRA: u32 = 1;
+pub const PROFILE: u32 = 2;
+pub const NETS: u32 = 3;
+
+#[derive(Drop)]
+pub struct Mesh {
+    bytes: Vec<u8>,
+    indices: Vec<u32>,
+    colors: Vec<[u32; 2]>,
+    lo: [f32; 3],
+    hi: [f32; 3],
+}
+
+fn channel(c: f64) -> u32 {
+    let v = if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    };
+    (v * 65535.0 + 0.5) as u32
+}
+
+fn word(out: &mut Vec<u8>, x: u32) {
+    out.extend_from_slice(&x.to_le_bytes());
+}
+
+impl Mesh {
+    pub fn new(materials: &[Material]) -> Mesh {
+        let mut colors = Vec::with_capacity(materials.len());
+        let mut i = 0;
+        while i < materials.len() {
+            let c = materials[i].color;
+            colors.push([channel(c.x) | (channel(c.y) << 16), channel(c.z) | 0xffff0000]);
+            i += 1;
+        }
+        Mesh {
+            bytes: vec![0u8; 40],
+            indices: Vec::new(),
+            colors,
+            lo: [1.0e10f32; 3],
+            hi: [-1.0e10f32; 3],
+        }
+    }
+
+    pub fn count(&self) -> u32 {
+        ((self.bytes.len() - 40) / 32) as u32
+    }
+
+    pub fn vertex(&mut self, p: V, n: V, mat: usize) -> u32 {
+        let index = self.count();
+        // Rotate Z-up to glTF Y-up. Bounds refer to the actual stored f32s.
+        let v = [p.x as f32, p.z as f32, (-p.y) as f32];
+        let mut k = 0;
+        while k < 3 {
+            if v[k] < self.lo[k] {
+                self.lo[k] = v[k];
+            }
+            if v[k] > self.hi[k] {
+                self.hi[k] = v[k];
+            }
+            word(&mut self.bytes, v[k].to_bits());
+            k += 1;
+        }
+        word(&mut self.bytes, (n.x as f32).to_bits());
+        word(&mut self.bytes, (n.z as f32).to_bits());
+        word(&mut self.bytes, ((-n.y) as f32).to_bits());
+        word(&mut self.bytes, self.colors[mat][0]);
+        word(&mut self.bytes, self.colors[mat][1]);
+        index
+    }
+
+    pub fn triangle(&mut self, a: u32, b: u32, c: u32, reverse: bool) {
+        self.indices.push(a);
+        self.indices.push(if reverse { c } else { b });
+        self.indices.push(if reverse { b } else { c });
+    }
+
+    pub fn finish(mut self, method: u32) -> Vec<u8> {
+        let count = self.count();
+        // glTF reserves the maximum integer for primitive restart.
+        let width = if count <= 65535 { 2u32 } else { 4u32 };
+        let header = [
+            method,
+            count,
+            (self.indices.len() / 3) as u32,
+            width,
+            self.lo[0].to_bits(),
+            self.lo[1].to_bits(),
+            self.lo[2].to_bits(),
+            self.hi[0].to_bits(),
+            self.hi[1].to_bits(),
+            self.hi[2].to_bits(),
+        ];
+        let mut i = 0;
+        while i < header.len() {
+            let word = header[i].to_le_bytes();
+            let mut j = 0;
+            while j < 4 {
+                self.bytes[i * 4 + j] = word[j];
+                j += 1;
+            }
+            i += 1;
+        }
+        i = 0;
+        while i < self.indices.len() {
+            let k = self.indices[i];
+            if k >= count {
+                return Vec::new();
+            }
+            if width == 2 {
+                self.bytes
+                    .extend_from_slice(&crate::index::compact(k, count).to_le_bytes());
+            } else {
+                word(&mut self.bytes, k);
+            }
+            i += 1;
+        }
+        self.bytes
+    }
+}

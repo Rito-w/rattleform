@@ -1,0 +1,566 @@
+//! Direct extrusion for boxes and cylinders with optional parallel through bores.
+//! In the local cap plane, each bore owns a convex power cell. The ring and
+//! cell boundary can be triangulated together without cutting a bridge or
+//! rasterizing a thin wall. All other CSG goes through the field mesher.
+use crate::buffer::{Mesh, PROFILE};
+use crate::field::{Shape, V};
+use crate::render::Material;
+
+const TAU: f64 = 6.283185307179586;
+
+fn xy(x: f64, y: f64) -> V {
+    V { x, y, z: 0.0 }
+}
+
+fn direction(i: usize, n: usize) -> V {
+    let (y, x) = (TAU * i as f64 / n as f64).sin_cos();
+    xy(x, y)
+}
+
+fn world(s: Shape, p: V) -> V {
+    s.a.mul(p.x).add(s.b.mul(p.y)).add(s.c.mul(p.z))
+}
+
+fn pair(mesh: &mut Mesh, s: Shape, p: V, n: V, mat: usize) -> u32 {
+    let top = mesh.vertex(s.center.add(world(s, p)), world(s, n), mat);
+    let q = V {
+        x: p.x,
+        y: p.y,
+        z: -p.z,
+    };
+    let m = V {
+        x: n.x,
+        y: n.y,
+        z: -n.z,
+    };
+    mesh.vertex(s.center.add(world(s, q)), world(s, m), mat);
+    top
+}
+
+fn caps(mesh: &mut Mesh, a: u32, b: u32, c: u32) {
+    mesh.triangle(a, b, c, false);
+    mesh.triangle(a + 1, b + 1, c + 1, true);
+}
+
+fn wall(mesh: &mut Mesh, a: u32, b: u32, inner: bool) {
+    mesh.triangle(a, a + 1, b + 1, inner);
+    mesh.triangle(a, b + 1, b, inner);
+}
+
+#[derive(Clone, Copy)]
+struct Bore {
+    center: V,
+    radius: f64,
+    mat: usize,
+}
+
+// Rotate the local frame by a cyclic permutation to support drilling
+// through any of a box's three pairs of faces without reversing winding.
+fn orient(s: Shape, axis: V) -> Shape {
+    let mut base = s;
+    let d = s.dims;
+    if s.kind == 1 && axis.dot(s.a).abs() > 0.99 {
+        base.a = s.b;
+        base.b = s.c;
+        base.c = s.a;
+        base.dims = V {
+            x: d.y,
+            y: d.z,
+            z: d.x,
+        };
+    } else if s.kind == 1 && axis.dot(s.b).abs() > 0.99 {
+        base.a = s.c;
+        base.b = s.a;
+        base.c = s.b;
+        base.dims = V {
+            x: d.z,
+            y: d.x,
+            z: d.y,
+        };
+    }
+    base
+}
+
+fn holes(shapes: &[Shape], s: Shape, circle: &[V], eps: f64, out: &mut Vec<Bore>) -> bool {
+    let mut i = 1;
+    while i < shapes.len() {
+        let h = shapes[i];
+        let offset = h.center.sub(s.center);
+        // The constant-radius part of the cutter must cover both faces.
+        if h.kind != 2
+            || h.op != 1
+            || h.blend != 0.0
+            || h.c.cross(s.c).length() > 1.0e-11
+            || h.dims.z - h.round <= s.dims.z + offset.dot(s.c).abs() + eps
+        {
+            return false;
+        }
+        let p = xy(offset.dot(s.a), offset.dot(s.b));
+        let r = h.dims.x;
+        let limit = s.dims.x - s.round;
+        if s.kind == 1 {
+            if p.x.abs() + r + eps >= limit || p.y.abs() + r + eps >= s.dims.y - s.round {
+                return false;
+            }
+        } else {
+            // Stay inside the inscribed polygon of the outer cylinder.
+            let apothem = limit * (circle[0].add(circle[1])).length() * 0.5;
+            if p.length() + r + eps >= apothem {
+                return false;
+            }
+        }
+        let mut j = 0;
+        while j < out.len() {
+            if p.sub(out[j].center).length() <= r + out[j].radius + eps {
+                return false;
+            }
+            j += 1;
+        }
+        out.push(Bore {
+            center: p,
+            radius: r,
+            mat: h.mat,
+        });
+        i += 1;
+    }
+    true
+}
+
+fn outline(s: Shape, circle: &[V]) -> Vec<V> {
+    let mut border = Vec::new();
+    let x = s.dims.x - s.round;
+    let y = s.dims.y - s.round;
+    if s.kind == 1 {
+        border.push(xy(x, y));
+        border.push(xy(-x, y));
+        border.push(xy(-x, -y));
+        border.push(xy(x, -y));
+    } else {
+        let mut i = 0;
+        while i < circle.len() {
+            border.push(circle[i].mul(x));
+            i += 1;
+        }
+    }
+    border
+}
+
+// Clip to |p-a|²-ra² <= |p-b|²-rb². The quadratic terms cancel.
+// Unlike a nearest-center partition this contains the whole of each disk
+// even when a tiny bore is next to a much larger one.
+fn clip(poly: &[V], a: Bore, b: Bore, out: &mut Vec<V>) {
+    out.truncate(0);
+    let d = b.center.sub(a.center);
+    let limit = (d.dot(d) + a.radius * a.radius - b.radius * b.radius) * 0.5;
+    let mut p = poly[poly.len() - 1];
+    let mut h = p.sub(a.center).dot(d) - limit;
+    let mut i = 0;
+    while i < poly.len() {
+        let q = poly[i];
+        let g = q.sub(a.center).dot(d) - limit;
+        if (h < 0.0) != (g < 0.0) {
+            out.push(p.add(q.sub(p).mul(h / (h - g))));
+        }
+        if g < 0.0 {
+            out.push(q);
+        }
+        p = q;
+        h = g;
+        i += 1;
+    }
+}
+
+fn node(nodes: &mut Vec<V>, p: V, eps: f64) -> usize {
+    let mut i = 0;
+    while i < nodes.len() {
+        let d = nodes[i].sub(p);
+        if d.dot(d) < eps * eps {
+            return i;
+        }
+        i += 1;
+    }
+    let k = nodes.len();
+    nodes.push(p);
+    k
+}
+
+#[derive(Drop)]
+struct Layout {
+    nodes: Vec<V>,
+    loops: Vec<usize>,
+    stops: Vec<usize>,
+    next: Vec<usize>,
+}
+
+impl Layout {
+    // Interior edges must occur in opposite directions. What remains must
+    // be one CCW walk around the original outline, including any new splits.
+    fn stitch(&mut self, corners: usize, eps: f64) -> bool {
+        let n = self.nodes.len();
+        self.next = vec![n; n];
+        let mut edges = Vec::new();
+        let mut start = 0;
+        let mut i = 0;
+        while i < self.stops.len() {
+            let stop = self.stops[i];
+            let mut j = start;
+            while j < stop {
+                let a = self.loops[j];
+                let b = self.loops[if j + 1 == stop { start } else { j + 1 }];
+                edges.push((a, b));
+                j += 1;
+            }
+            start = stop;
+            i += 1;
+        }
+        let mut boundary = 0;
+        i = 0;
+        while i < edges.len() {
+            let (a, b) = edges[i];
+            let mut j = 0;
+            let mut reverse = 0;
+            while j < edges.len() {
+                let (p, q) = edges[j];
+                if p == b && q == a {
+                    reverse += 1;
+                }
+                if i != j && p == a && q == b {
+                    return false;
+                }
+                j += 1;
+            }
+            if reverse == 0 {
+                if self.next[a] != n {
+                    return false;
+                }
+                self.next[a] = b;
+                boundary += 1;
+            } else if reverse != 1 {
+                return false;
+            }
+            i += 1;
+        }
+        let mut steps = 0;
+        i = 0;
+        while i < corners {
+            let target = (i + 1) % corners;
+            let axis = self.nodes[target].sub(self.nodes[i]).unit();
+            let mut j = i;
+            while j != target {
+                let k = self.next[j];
+                if k >= n || steps >= boundary {
+                    return false;
+                }
+                let v = self.nodes[k].sub(self.nodes[j]);
+                if v.dot(axis) <= 0.0 || v.cross(axis).length() > eps {
+                    return false;
+                }
+                j = k;
+                steps += 1;
+            }
+            i += 1;
+        }
+        steps == boundary
+    }
+
+    fn partition(&mut self, border: &[V], bores: &[Bore], eps: f64) -> bool {
+        self.nodes.extend_from_slice(border);
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        let mut i = 0;
+        while i < bores.len() || i == 0 {
+            a.truncate(0);
+            a.extend_from_slice(border);
+            let mut j = 0;
+            while j < bores.len() {
+                if i != j {
+                    clip(&a, bores[i], bores[j], &mut b);
+                    if b.len() < 3 {
+                        return false;
+                    }
+                    a.truncate(0);
+                    a.extend_from_slice(&b);
+                }
+                j += 1;
+            }
+            let start = self.loops.len();
+            j = 0;
+            while j < a.len() {
+                let id = node(&mut self.nodes, a[j], eps);
+                let len = self.loops.len();
+                if len == start || self.loops[len - 1] != id {
+                    self.loops.push(id);
+                }
+                j += 1;
+            }
+            let end = self.loops.len();
+            if self.loops[end - 1] == self.loops[start] {
+                self.loops.truncate(end - 1);
+            }
+            if self.loops.len() < start + 3 {
+                return false;
+            }
+            self.stops.push(self.loops.len());
+            i += 1;
+        }
+        self.stitch(border.len(), eps * 4.0)
+    }
+}
+
+// Choose the support vertex of the inner ring for each outer edge. Between
+// consecutive normals, the intervening ring edges all see the same corner.
+fn support(axis: V, circle: &[V]) -> usize {
+    let mut best = 0;
+    let mut i = 1;
+    while i < circle.len() {
+        if axis.dot(circle[i]) > axis.dot(circle[best]) {
+            best = i;
+        }
+        i += 1;
+    }
+    best
+}
+
+fn bore(mesh: &mut Mesh, s: Shape, hole: Bore, circle: &[V], nodes: &[V], ids: &[usize]) -> bool {
+    let n = circle.len();
+    let up = V {
+        x: 0.0,
+        y: 0.0,
+        z: 1.0,
+    };
+    let start = mesh.count();
+    let mut i = 0;
+    while i < n {
+        let p = hole.center.add(circle[i].mul(hole.radius)).add(up.mul(s.dims.z));
+        // Duplicate only across the sharp cap/wall seam, preserving hard
+        // normals and the cutter's material on the vertical wall.
+        pair(mesh, s, p, up, s.mat);
+        pair(mesh, s, p, circle[i].mul(-1.0), hole.mat);
+        i += 1;
+    }
+    let mut prev = 0;
+    let mut used = 0;
+    i = 0;
+    while i <= ids.len() {
+        let a = ids[i % ids.len()];
+        let b = ids[(i + 1) % ids.len()];
+        let edge = nodes[b].sub(nodes[a]);
+        let axis = xy(edge.y, -edge.x).unit();
+        if nodes[a].sub(hole.center).dot(axis) <= hole.radius {
+            return false;
+        }
+        let k = support(axis, circle);
+        if i > 0 {
+            let id = (2 * a) as u32;
+            caps(mesh, id, (2 * b) as u32, start + (4 * k) as u32);
+            while prev != k {
+                let next = (prev + 1) % n;
+                let u = start + (4 * prev) as u32;
+                let v = start + (4 * next) as u32;
+                caps(mesh, id, v, u);
+                wall(mesh, u + 2, v + 2, true);
+                prev = next;
+                used += 1;
+                if used > n {
+                    return false;
+                }
+            }
+        }
+        prev = k;
+        i += 1;
+    }
+    used == n
+}
+
+fn straight(mesh: &mut Mesh, s: Shape, layout: &Layout) {
+    let z = V {
+        x: 0.0,
+        y: 0.0,
+        z: s.dims.z,
+    };
+    let mut a = 0;
+    let base = mesh.count();
+    let mut last = base;
+    loop {
+        let b = layout.next[a];
+        let p = layout.nodes[a];
+        let q = layout.nodes[b];
+        if s.kind == 1 {
+            let edge = q.sub(p);
+            let normal = xy(edge.y, -edge.x).unit();
+            let u = pair(mesh, s, p.add(z), normal, s.mat);
+            let v = pair(mesh, s, q.add(z), normal, s.mat);
+            wall(mesh, u, v, false);
+        } else {
+            let id = pair(mesh, s, p.add(z), p.unit(), s.mat);
+            if a != 0 {
+                wall(mesh, last, id, false);
+            }
+            if b == 0 {
+                wall(mesh, id, base, false);
+            }
+            last = id;
+        }
+        a = b;
+        if a == 0 {
+            break;
+        }
+    }
+}
+
+// One more vertex per corner on each successive latitude of a box fillet.
+// This avoids a fan of nearly coincident vertices at the spherical pole.
+fn fillet(mesh: &mut Mesh, s: Shape, layout: &Layout, border: &[V], circle: &[V]) {
+    let parts = (circle.len() + 7) / 8;
+    let count = border.len();
+    let mut first = 0u32;
+    let mut width = 1;
+    let mut row = 1;
+    while row <= parts {
+        let angle = direction(row, parts * 4);
+        let new_width = if s.kind == 1 { row + 1 } else { 1 };
+        let base = mesh.count();
+        let mut i = 0;
+        while i < count {
+            let prev = first + (2 * i * width) as u32;
+            let mut k = 0;
+            while k < new_width {
+                let dir = if s.kind == 1 {
+                    direction(i * row + k, 4 * row)
+                } else {
+                    circle[i]
+                };
+                let n = V {
+                    x: dir.x * angle.y,
+                    y: dir.y * angle.y,
+                    z: angle.x,
+                };
+                let core = V {
+                    x: border[i].x,
+                    y: border[i].y,
+                    z: s.dims.z - s.round,
+                };
+                let id = pair(mesh, s, core.add(n.mul(s.round)), n, s.mat);
+                if k > 0 {
+                    let p = prev + (2 * (k - 1)) as u32;
+                    caps(mesh, p, id - 2, id);
+                    if k < width {
+                        caps(mesh, p, id, p + 2);
+                    }
+                }
+                k += 1;
+            }
+            i += 1;
+        }
+        i = 0;
+        while i < count {
+            let j = (i + 1) % count;
+            let a = base + (2 * ((i + 1) * new_width - 1)) as u32;
+            let b = base + (2 * j * new_width) as u32;
+            let p = first + (2 * ((i + 1) * width - 1)) as u32;
+            let q = first + (2 * j * width) as u32;
+            if row == 1 {
+                let mut k = i;
+                while k != j {
+                    let next = layout.next[k];
+                    caps(mesh, (2 * k) as u32, a, (2 * next) as u32);
+                    k = next;
+                }
+            } else {
+                caps(mesh, p, a, q);
+            }
+            caps(mesh, q, a, b);
+            i += 1;
+        }
+        first = base;
+        width = new_width;
+        row += 1;
+    }
+    let mut i = 0;
+    while i < count * width {
+        wall(
+            mesh,
+            first + (2 * i) as u32,
+            first + (2 * ((i + 1) % (count * width))) as u32,
+            false,
+        );
+        i += 1;
+    }
+}
+
+pub fn extract(shapes: &[Shape], materials: &[Material], segments: usize) -> Vec<u8> {
+    let s = if shapes.len() > 1 {
+        orient(shapes[0], shapes[1].c)
+    } else {
+        shapes[0]
+    };
+    if s.kind != 1 && s.kind != 2 {
+        return Vec::new();
+    }
+    let eps = s.bound * 1.0e-9;
+    if s.dims.x <= s.round + eps || s.dims.y <= s.round + eps || s.dims.z <= s.round + eps {
+        return Vec::new();
+    }
+    let mut circle = Vec::with_capacity(segments);
+    let mut i = 0;
+    while i < segments {
+        circle.push(direction(i, segments));
+        i += 1;
+    }
+    let mut bores = Vec::new();
+    if !holes(shapes, s, &circle, eps, &mut bores) {
+        return Vec::new();
+    }
+    let border = outline(s, &circle);
+    let mut layout = Layout {
+        nodes: Vec::new(),
+        loops: Vec::new(),
+        stops: Vec::new(),
+        next: Vec::new(),
+    };
+    if !layout.partition(&border, &bores, eps) {
+        return Vec::new();
+    }
+    let mut mesh = Mesh::new(materials);
+    let up = V {
+        x: 0.0,
+        y: 0.0,
+        z: 1.0,
+    };
+    i = 0;
+    while i < layout.nodes.len() {
+        pair(&mut mesh, s, layout.nodes[i].add(up.mul(s.dims.z)), up, s.mat);
+        i += 1;
+    }
+    if bores.len() == 0 {
+        i = 2;
+        while i < border.len() {
+            caps(&mut mesh, 0, (2 * i - 2) as u32, (2 * i) as u32);
+            i += 1;
+        }
+    } else {
+        i = 0;
+        let mut start = 0;
+        while i < bores.len() {
+            let end = layout.stops[i];
+            if !bore(
+                &mut mesh,
+                s,
+                bores[i],
+                &circle,
+                &layout.nodes,
+                &layout.loops[start..end],
+            ) {
+                return Vec::new();
+            }
+            start = end;
+            i += 1;
+        }
+    }
+    if s.round > 0.0 {
+        fillet(&mut mesh, s, &layout, &border, &circle);
+    } else {
+        straight(&mut mesh, s, &layout);
+    }
+    mesh.finish(PROFILE)
+}

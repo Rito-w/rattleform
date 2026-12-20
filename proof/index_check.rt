@@ -1,0 +1,8 @@
+mod index;
+
+#[total]
+fn main() -> u8
+    ensures { result ≡ 0 }
+{
+    if index::compact(65534, 65535) == 65534 { 0 } else { 1 }
+}

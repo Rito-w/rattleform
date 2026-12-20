@@ -1,6 +1,7 @@
 // Sphere tracing with a finite studio rig. All lighting happens in linear RGB.
 // The display transfer is approximated by a square root, inverted on input.
-use crate::field::{field, normal, Shape, V};
+use crate::field::{Shape, V};
+use crate::spatial::Index;
 
 #[derive(Clone, Copy)]
 pub struct Material {
@@ -33,11 +34,19 @@ fn mix(a: V, b: V, t: f64) -> V {
 }
 
 fn min_f(a: f64, b: f64) -> f64 {
-    if a < b { a } else { b }
+    if a < b {
+        a
+    } else {
+        b
+    }
 }
 
 fn max_f(a: f64, b: f64) -> f64 {
-    if a > b { a } else { b }
+    if a > b {
+        a
+    } else {
+        b
+    }
 }
 
 fn sat(x: f64) -> f64 {
@@ -55,13 +64,13 @@ fn square(x: f64) -> f64 {
 
 // Compare an expanding cone towards the key light with the nearest clearance.
 // Offsetting by the normal avoids self-intersections at grazing angles.
-fn visibility(shapes: &[Shape], p: V, n: V, rig: Studio, eps: f64) -> f64 {
+fn visibility(shapes: &Index<'_>, p: V, n: V, rig: Studio, eps: f64) -> f64 {
     let start = p.add(n.mul(eps * 4.0));
     let mut t = max_f(eps * 5.0, rig.span * 0.001);
     let mut vis = 1.0;
     let mut i = 0;
     while i < 32 && t < rig.span * 1.6 {
-        let d = field(shapes, start.add(rig.light.mul(t))).0;
+        let d = shapes.field(start.add(rig.light.mul(t))).0;
         if d < eps {
             return 0.0;
         }
@@ -73,13 +82,13 @@ fn visibility(shapes: &[Shape], p: V, n: V, rig: Studio, eps: f64) -> f64 {
 }
 
 // A short probe sees narrow seams. Longer probes progressively darken cavities.
-fn ambient(shapes: &[Shape], p: V, n: V, rig: Studio) -> f64 {
+fn ambient(shapes: &Index<'_>, p: V, n: V, rig: Studio) -> f64 {
     let mut t = rig.span * 0.004;
     let mut lost = 0.0;
     let mut i = 0;
     while i < 4 {
         let q = p.add(n.mul(t));
-        let mut gap = field(shapes, q).0;
+        let mut gap = shapes.field(q).0;
         if rig.floor > -10000.0 {
             gap = min_f(gap, q.z - rig.floor);
         }
@@ -97,8 +106,8 @@ fn lobe(reflected: V, light: V, width: f64) -> f64 {
     1.0 / square(1.0 + d / square(width))
 }
 
-fn surface(shapes: &[Shape], p: V, ray: V, m: Material, rig: Studio, eps: f64) -> V {
-    let n = normal(shapes, p, eps);
+fn surface(shapes: &Index<'_>, p: V, ray: V, m: Material, rig: Studio, eps: f64) -> V {
+    let n = shapes.normal(p, eps);
     let eye = ray.mul(-1.0);
     let frontal = sat(n.dot(eye));
     let reflected = ray.add(n.mul(2.0 * frontal));
@@ -116,7 +125,8 @@ fn surface(shapes: &[Shape], p: V, ray: V, m: Material, rig: Studio, eps: f64) -
     let cool = rgb(0.69, 0.83, 1.00);
     let white = rgb(1.0, 1.0, 1.0);
     let sky = sat(n.z * 0.5 + 0.5);
-    let diffuse = white.mul(0.08 + 0.17 * sky)
+    let diffuse = white
+        .mul(0.08 + 0.17 * sky)
         .add(cool.mul(0.27 * sat(n.dot(rig.fill))))
         .add(cool.mul(0.82 * square(sat(n.dot(rig.rim)))))
         .add(rig.bg.mul(0.10 * (1.0 - sky)))
@@ -145,11 +155,12 @@ fn surface(shapes: &[Shape], p: V, ray: V, m: Material, rig: Studio, eps: f64) -
 fn background(rig: Studio, u: f64, v: f64) -> V {
     let edge = sat((u * u + v * v) * 0.43);
     let glow = sat(0.74 + 0.18 * v - 0.43 * edge - 0.18 * u);
-    rig.bg.mul(0.54 + glow * 0.74)
+    rig.bg
+        .mul(0.54 + glow * 0.74)
         .add(rgb(0.010, 0.015, 0.025).mul(glow * glow))
 }
 
-fn trace(shapes: &[Shape], materials: &[Material], rig: Studio, eye: V, ray: V, bg: V) -> V {
+fn trace(shapes: &Index<'_>, materials: &[Material], rig: Studio, eye: V, ray: V, bg: V) -> V {
     let mut far = rig.span * 8.0;
     let mut ground = false;
     if rig.floor > -10000.0 && ray.z < -0.00001 && eye.z > rig.floor {
@@ -164,7 +175,7 @@ fn trace(shapes: &[Shape], materials: &[Material], rig: Studio, eye: V, ray: V, 
     let mut i = 0;
     while i < 144 && t < far {
         let p = eye.add(ray.mul(t));
-        let hit = field(shapes, p);
+        let hit = shapes.field(p);
         let eps = max_f(rig.span * 0.000002, rig.pixel * t * 0.12);
         if hit.0 <= eps {
             return surface(shapes, p, ray, materials[hit.1], rig, eps);
@@ -207,10 +218,22 @@ fn half_height(fov: f64) -> f64 {
 /// top to bottom in the full w by h image, so independent strips can be joined.
 /// AA is the number of subpixels on each axis. All samples use the same light.
 pub fn render(
-    shapes: &[Shape], materials: &[Material], eye: V, target: V, light: V, bg: V,
-    floor: f64, fov: f64, w: usize, h: usize, aa: usize,
-    y0: usize, y1: usize,
+    objects: &[Shape],
+    materials: &[Material],
+    eye: V,
+    target: V,
+    light: V,
+    bg: V,
+    floor: f64,
+    fov: f64,
+    w: usize,
+    h: usize,
+    aa: usize,
+    y0: usize,
+    y1: usize,
 ) -> Vec<u8> {
+    let index = Index::new(objects, w * (y1 - y0) * aa * aa >= 1024);
+    let shapes = &index;
     let forward = target.sub(eye).unit();
     let pole = if square(forward.z) > 0.99999 {
         rgb(0.0, 1.0, 0.0)

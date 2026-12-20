@@ -1,62 +1,81 @@
 #!/usr/bin/env python3
-"""Run a declarative Rattleform scene and print a single JSON report."""
+"""Model, render and check a JSON scene. Print one JSON report per request."""
+
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from pathlib import Path
-from struct import pack, unpack
 import subprocess
 import sys
-import tempfile
 
-from tools.scene import Scene, vec
-from tools.formats import glb, png
+from tools.runner import execute, DEFAULTS, FIELDS, Session
+from tools.scene import Scene, obj
 
-CORE = Path(__file__).resolve().parent / "build" / "rattleform"
-
-
-def engine(packet):
-    if not CORE.is_file():
-        raise ValueError("build/rattleform missing. Run python3 tools/build.py CHECKOUT first")
-    result = subprocess.run([str(CORE)], input=packet, capture_output=True, timeout=300)
-    if result.returncode:
-        raise ValueError(f"Rattle engine exited with status {result.returncode}")
-    return result.stdout
-
-
-def render(scene, w, h, aa, jobs):
-    common = scene.packet(0) + scene.view
-    parts = min(h, jobs*4) if jobs > 1 else 1
-
-    def strip(i):
-        start, end = h*i//parts, h*(i+1)//parts
-        pixels = engine(common + pack("<5I",w,h,aa,start,end))
-        if len(pixels) != 3*w*(end-start):
-            raise ValueError(f"missing RGB data for rows {start} through {end-1}")
-        return pixels
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        return b"".join(pool.map(strip,range(parts)))
-
-
-def save(path, content):
-    path.parent.mkdir(parents=True,exist_ok=True)
-    temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
-    try:
-        with temp:
-            temp.write(content)
-        os.replace(temp.name, path)
-    finally:
-        Path(temp.name).unlink(missing_ok=True)
+ERRORS = (ValueError, OSError, RecursionError, subprocess.TimeoutExpired)
+LIMIT = 1_048_576
 
 
 def unique(pairs):
     data = {}
-    for key,value in pairs:
+    for key, value in pairs:
         if key in data:
             raise ValueError(f"duplicate JSON key {key!r}")
         data[key] = value
     return data
+
+
+def decode(raw):
+    if len(raw) > LIMIT:
+        raise ValueError("input exceeds 1 MiB")
+    return json.loads(raw, object_pairs_hook=unique)
+
+
+def read_scene(path):
+    if path == "-":
+        return Scene(decode(sys.stdin.buffer.read(LIMIT + 1)))
+    with open(path, "rb") as file:
+        return Scene(decode(file.read(LIMIT + 1)))
+
+
+def batch(scene, source, folder, defaults, worker):
+    stream = sys.stdin.buffer
+    while True:
+        raw = stream.readline(LIMIT + 2)
+        if not raw:
+            return
+        request_id = None
+        try:
+            if len(raw) > LIMIT and not raw.endswith(b"\n"):
+                while raw and not raw.endswith(b"\n"):
+                    raw = stream.readline(LIMIT + 2)
+                raise ValueError("input exceeds 1 MiB")
+            request = obj(decode(raw.rstrip(b"\r\n")), "request", FIELDS | {"id", "scene"})
+            if "id" in request:
+                if type(request["id"]) not in (str, int):
+                    raise ValueError("id must be a string or integer")
+                request_id = request.pop("id")
+            current = Scene(request.pop("scene")) if "scene" in request else scene
+            if current is None:
+                raise ValueError("provide a scene object or start --batch with a scene file")
+            for key in ("png", "glb"):
+                if key in request:
+                    filename = request[key]
+                    if folder is None:
+                        raise ValueError("start --batch with --out-dir to write files")
+                    if (
+                        not isinstance(filename, str)
+                        or Path(filename).name != filename
+                        or "\\" in filename
+                        or "\0" in filename
+                        or Path(filename).suffix != "." + key
+                    ):
+                        raise ValueError(f"{key} must be a filename ending in .{key}")
+                    request[key] = folder / filename
+            report = execute(current, {**defaults, **request}, source, worker)
+        except ERRORS as err:
+            report = {"ok": False, "error": str(err)}
+        if request_id is not None:
+            report["id"] = request_id
+        print(json.dumps(report, allow_nan=False), flush=True)
 
 
 class Parser(argparse.ArgumentParser):
@@ -66,62 +85,89 @@ class Parser(argparse.ArgumentParser):
 
 def main():
     ap = Parser(description=__doc__)
-    ap.add_argument("scene",help="scene JSON path or - for stdin. No flags validates the scene")
+    ap.add_argument(
+        "scene", nargs="?", help="scene JSON path or - for stdin. No flags validates the scene"
+    )
+    ap.add_argument("--batch", action="store_true", help="read independent JSON lines from stdin")
+    ap.add_argument(
+        "--out-dir", type=Path, help="allow batch image and mesh outputs in this directory"
+    )
     ap.add_argument("--png", type=Path, help="output studio preview")
     ap.add_argument("--glb", type=Path, help="output indexed mesh with vertex colors")
-    ap.add_argument("--probe", type=float, nargs=3, action="append", metavar=("X","Y","Z"),
-                    help="measure the field at a world coordinate. Repeat for multiple points")
-    ap.add_argument("--size",type=int,nargs=2,default=[720,480],metavar=("W","H"))
-    ap.add_argument("--aa",type=int,default=1,help="1..4 samples per axis")
-    ap.add_argument("--grid",type=int,default=88,help="16..192 cells across the longest bound")
-    ap.add_argument("--jobs",type=int,default=min(6,os.cpu_count() or 1))
+    ap.add_argument(
+        "--probe",
+        dest="probes",
+        type=float,
+        nargs=3,
+        action="append",
+        metavar=("X", "Y", "Z"),
+        help="measure a point. Repeat up to 4096 times",
+    )
+    motion = ("X0", "Y0", "Z0", "X1", "Y1", "Z1", "R")
+    ap.add_argument(
+        "--sweep",
+        dest="sweeps",
+        type=float,
+        nargs=7,
+        action="append",
+        metavar=motion,
+        help="check a straight path for a sphere of radius R. Repeat up to 256 times",
+    )
+    ap.add_argument(
+        "--route",
+        type=float,
+        nargs=7,
+        metavar=motion,
+        help="try a direct path, then search for a checked detour",
+    )
+    ap.add_argument("--actor", type=Path, help="animate this local scene along --route in the GLB")
+    ap.add_argument("--seconds", type=float, help="actor travel time in seconds (default 4)")
+    ap.add_argument(
+        "--fit", action="store_true", help="frame the solid and report the fitted camera"
+    )
+    ap.add_argument("--size", type=int, nargs=2, metavar=("W", "H"))
+    ap.add_argument("--aa", type=int, help="1..4 samples per axis")
+    ap.add_argument(
+        "--grid", type=int, help="16..192 cells across the longest bound for field meshes"
+    )
+    ap.add_argument("--mesher", choices=("auto", "field", "tetra"))
+    ap.add_argument(
+        "--segments", type=int, help="profile circle subdivisions, multiple of 4 in 16..256"
+    )
+    ap.add_argument("--jobs", type=int)
+    ap.set_defaults(**DEFAULTS)
     arg = ap.parse_args()
-    w,h = arg.size
-    if not (1 <= w <= 4096 and 1 <= h <= 4096 and 1 <= arg.aa <= 4 and
-            16 <= arg.grid <= 192 and 1 <= arg.jobs <= 16):
-        raise ValueError("size 1..4096, aa 1..4, grid 16..192, jobs 1..16")
-    if arg.probe and len(arg.probe) > 256:
-        raise ValueError("maximum 256 probes")
-    paths = [p.resolve() for p in (arg.png,arg.glb) if p]
-    if len(set(paths)) < len(paths) or Path(arg.scene).resolve() in paths or CORE.resolve() in paths:
-        raise ValueError("use separate input, binary and output paths")
-    if arg.scene == "-":
-        raw = sys.stdin.buffer.read(1_048_577)
+    if not arg.batch and not arg.scene:
+        raise ValueError("provide a scene path, - or --batch")
+    if arg.batch and arg.scene == "-":
+        raise ValueError(
+            "batch requests already use stdin. Use a scene file or inline scene objects"
+        )
+    source = Path(arg.scene) if arg.scene and arg.scene != "-" else None
+    scene = read_scene(arg.scene) if arg.scene else None
+    job = {k: v for k, v in vars(arg).items() if k in FIELDS and v is not None}
+    if arg.batch:
+        if job.keys() - DEFAULTS.keys():
+            raise ValueError("put queries and output filenames inside each batch request")
+        worker = Session()
+        try:
+            batch(scene, source, arg.out_dir, job, worker)
+        finally:
+            worker.close()
     else:
-        with open(arg.scene, "rb") as file:
-            raw = file.read(1_048_577)
-    if len(raw) > 1_048_576:
-        raise ValueError("scene exceeds 1 MiB")
-    scene = Scene(json.loads(raw,object_pairs_hook=unique))
-    report = dict(ok=True, shapes=len(scene.names), materials=len(scene.colors),
-                  bounds=[scene.lo,scene.hi])
-    if arg.probe:
-        points = []
-        for xyz in arg.probe:
-            data = engine(scene.packet(2)+pack("<3d",*vec(xyz,"probe")))
-            if len(data) != 12:
-                raise ValueError("bad probe response")
-            d,m = unpack("<dI",data)
-            points.append(dict(at=xyz,field=d,inside=d<0,material=scene.mat_names[m]))
-        report["probes"] = points
-    pending = []
-    if arg.glb:
-        packet,step = scene.grid(arg.grid)
-        binary,nv,nt = glb(engine(packet),scene.colors)
-        pending.append((arg.glb,binary))
-        report["mesh"] = dict(path=str(arg.glb),vertices=nv,triangles=nt,cell=step)
-    if arg.png:
-        image = png(render(scene,w,h,arg.aa,arg.jobs),w,h)
-        pending.append((arg.png,image))
-        report["image"] = dict(path=str(arg.png),size=[w,h],samples=arg.aa**2)
-    for path,data in pending:
-        save(path,data)
-    print(json.dumps(report,allow_nan=False))
+        if arg.out_dir is not None:
+            raise ValueError("--out-dir requires --batch")
+        if arg.actor:
+            if any(p and p.resolve() == arg.actor.resolve() for p in (arg.png, arg.glb)):
+                raise ValueError("use separate actor input and output paths")
+            job["actor"] = read_scene(arg.actor)
+        result = execute(scene, job, source)
+        print(json.dumps(result, allow_nan=False))
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError,OSError,RecursionError,subprocess.TimeoutExpired) as err:
-        print(json.dumps({"ok":False,"error":str(err)}),file=sys.stderr)
+    except ERRORS as err:
+        print(json.dumps({"ok": False, "error": str(err)}), file=sys.stderr)
         sys.exit(2)

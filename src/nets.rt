@@ -1,0 +1,469 @@
+//! Surface nets on a rolling pair of slices. Each contour loop in a cell
+//! gets its own vertex. A checkerboard face also gets two arc vertices, so
+//! different arcs between the same two cells never share a dual edge.
+use crate::buffer::{Mesh, NETS};
+use crate::field::{Shape, V};
+use crate::mesh::sample;
+use crate::render::Material;
+use crate::spatial::Index;
+
+const ZERO: V = V {
+    x: 0.0,
+    y: 0.0,
+    z: 0.0,
+};
+
+// Edges 4*a + s + 2*t run along axis a, with offsets s and t on
+// the other two axes in cyclic order. Corners use x + 2*y + 4*z.
+fn low(edge: usize) -> usize {
+    let a = edge / 4;
+    ((edge & 1) << ((a + 1) % 3)) | (((edge >> 1) & 1) << ((a + 2) % 3))
+}
+
+fn edge_at(axis: usize, corner: usize) -> usize {
+    4 * axis + ((corner >> ((axis + 1) % 3)) & 1) + 2 * ((corner >> ((axis + 2) % 3)) & 1)
+}
+
+fn corner(id: usize) -> V {
+    V {
+        x: (id & 1) as f64,
+        y: ((id >> 1) & 1) as f64,
+        z: (id >> 2) as f64,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Config {
+    // Zero for an uncut edge, otherwise a one-based contour number.
+    label: [usize; 12],
+    count: usize,
+    checker: [bool; 3],
+}
+
+fn join(labels: &mut [usize; 12], a: usize, b: usize) {
+    let x = labels[a];
+    let y = labels[b];
+    let mut i = 0;
+    while i < 12 {
+        if labels[i] == y {
+            labels[i] = x;
+        }
+        i += 1;
+    }
+}
+
+// Pair an ordinary face's two crossings. On a checkerboard, connect
+// around negative corners, a choice shared by both incident cells.
+fn configure(mask: usize) -> Config {
+    let mut labels = [0; 12];
+    let mut i = 0;
+    while i < 12 {
+        let a = low(i);
+        let b = a + (1 << (i / 4));
+        if ((mask >> a) & 1) != ((mask >> b) & 1) {
+            labels[i] = i + 1;
+        }
+        i += 1;
+    }
+    let mut checker = [false; 3];
+    let mut face = 0;
+    while face < 6 {
+        let a = face / 2;
+        let b = (a + 1) % 3;
+        let c = (a + 2) % 3;
+        let v = (face % 2) << a;
+        let edges = [
+            edge_at(b, v),
+            edge_at(c, v),
+            edge_at(b, v + (1 << c)),
+            edge_at(c, v + (1 << b)),
+        ];
+        let mut active = [0; 4];
+        let mut n = 0;
+        i = 0;
+        while i < 4 {
+            if labels[edges[i]] != 0 {
+                active[n] = edges[i];
+                n += 1;
+            }
+            i += 1;
+        }
+        if n == 2 {
+            join(&mut labels, active[0], active[1]);
+        } else if n == 4 {
+            if face % 2 == 0 {
+                checker[a] = true;
+            }
+            if (mask >> v) & 1 != 0 {
+                join(&mut labels, edges[0], edges[1]);
+                join(&mut labels, edges[2], edges[3]);
+            } else {
+                join(&mut labels, edges[0], edges[3]);
+                join(&mut labels, edges[2], edges[1]);
+            }
+        }
+        face += 1;
+    }
+    let mut count = 0;
+    let mut remap = [0; 13];
+    i = 0;
+    while i < 12 {
+        let key = labels[i];
+        if key != 0 {
+            if remap[key] == 0 {
+                count += 1;
+                remap[key] = count;
+            }
+            labels[i] = remap[key];
+        }
+        i += 1;
+    }
+    Config {
+        label: labels,
+        count,
+        checker,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Cell {
+    vertices: [u32; 12],
+    arcs: [u32; 12],
+}
+
+const EMPTY: Cell = Cell {
+    vertices: [0; 12],
+    arcs: [0; 12],
+};
+
+fn clamp(x: f64, a: f64, b: f64) -> f64 {
+    if x < a {
+        a
+    } else if x > b {
+        b
+    } else {
+        x
+    }
+}
+
+// A single bounded correction reduces shrinkage on smooth convex surfaces.
+// Staying strictly inside the cell preserves the cyclic order around edges.
+fn vertex(
+    mesh: &mut Mesh,
+    positions: &mut Vec<V>,
+    shapes: &Index<'_>,
+    p: V,
+    origin: V,
+    step: f64,
+    project: bool,
+) -> u32 {
+    let h = step * 0.025;
+    let mut v = p;
+    if project {
+        let n = shapes.normal(p, h);
+        let d = clamp(shapes.field(p).0, -step * 0.22, step * 0.22);
+        let q = p.sub(n.mul(d)).sub(origin);
+        let lo = 0.001 * step;
+        let hi = step - lo;
+        v = origin.add(V {
+            x: clamp(q.x, lo, hi),
+            y: clamp(q.y, lo, hi),
+            z: clamp(q.z, lo, hi),
+        });
+    }
+    positions.push(v);
+    mesh.vertex(v, shapes.normal(v, h), shapes.field(v).1)
+}
+
+fn below(i: usize, axis: usize, row: usize, plane: usize) -> usize {
+    if axis == 0 {
+        i - 1
+    } else if axis == 1 {
+        i - row
+    } else if i >= plane {
+        i - plane
+    } else {
+        i + plane
+    }
+}
+
+fn area(a: V, b: V, c: V, axis: usize) -> f64 {
+    let n = b.sub(a).cross(c.sub(a));
+    if axis == 0 {
+        n.x
+    } else if axis == 1 {
+        n.y
+    } else {
+        n.z
+    }
+}
+
+fn quad(mesh: &mut Mesh, positions: &[V], ids: [u32; 4], axis: usize, reverse: bool) {
+    let (a, b, c, d) = (ids[0], ids[1], ids[2], ids[3]);
+    let p = positions[a as usize];
+    let q = positions[b as usize];
+    let r = positions[c as usize];
+    let s = positions[d as usize];
+    let x = p.sub(r);
+    let y = q.sub(s);
+    // Use the shorter diagonal unless it would reverse a projected triangle.
+    if area(p, q, r, axis) > 0.0
+        && area(p, r, s, axis) > 0.0
+        && (x.dot(x) <= y.dot(y) || area(q, r, s, axis) <= 0.0 || area(q, s, p, axis) <= 0.0)
+    {
+        mesh.triangle(a, b, c, reverse);
+        mesh.triangle(a, c, d, reverse);
+    } else {
+        mesh.triangle(b, c, d, reverse);
+        mesh.triangle(b, d, a, reverse);
+    }
+}
+
+fn link(
+    mesh: &mut Mesh,
+    positions: &mut Vec<V>,
+    shapes: &Index<'_>,
+    cells: &[Cell],
+    i: usize,
+    row: usize,
+    plane: usize,
+    axis: usize,
+    cross: V,
+    step: f64,
+    reverse: bool,
+) {
+    let b = (axis + 1) % 3;
+    let c = (axis + 2) % 3;
+    let j = below(i, b, row, plane);
+    let k = below(j, c, row, plane);
+    let l = below(i, c, row, plane);
+    let e = axis * 4;
+    let ring = [
+        cells[i].vertices[e],
+        cells[j].vertices[e + 1],
+        cells[k].vertices[e + 3],
+        cells[l].vertices[e + 2],
+    ];
+    // Arc IDs are one-based. The arc on a low face is owned by the
+    // higher of the two cells and used by both of its incident polygons.
+    let arcs = [
+        cells[i].arcs[4 * b + 2],
+        cells[j].arcs[4 * c + 1],
+        cells[l].arcs[4 * b + 3],
+        cells[i].arcs[4 * c],
+    ];
+    if arcs[0] | arcs[1] | arcs[2] | arcs[3] == 0 {
+        quad(mesh, positions, ring, axis, reverse);
+    } else {
+        let center = vertex(mesh, positions, shapes, cross, ZERO, step, false);
+        let mut m = 0;
+        while m < 4 {
+            let u = ring[m];
+            let v = ring[(m + 1) % 4];
+            if arcs[m] > 0 {
+                let w = arcs[m] - 1;
+                mesh.triangle(center, u, w, reverse);
+                mesh.triangle(center, w, v, reverse);
+            } else {
+                mesh.triangle(center, u, v, reverse);
+            }
+            m += 1;
+        }
+    }
+}
+
+fn cell(
+    mesh: &mut Mesh,
+    positions: &mut Vec<V>,
+    shapes: &Index<'_>,
+    cells: &mut [Cell],
+    i: usize,
+    row: usize,
+    plane: usize,
+    origin: V,
+    step: f64,
+    d: [f64; 8],
+    config: Config,
+) {
+    let mut points = [ZERO; 12];
+    let mut sums = [ZERO; 13];
+    let mut counts = [0usize; 13];
+    let mut e = 0;
+    while e < 12 {
+        let label = config.label[e];
+        if label != 0 {
+            let a = low(e);
+            let b = a + (1 << (e / 4));
+            let t = d[a] / (d[a] - d[b]);
+            let offset = corner(a).mul(1.0 - t).add(corner(b).mul(t));
+            let p = origin.add(offset.mul(step));
+            points[e] = p;
+            sums[label] = sums[label].add(p);
+            counts[label] += 1;
+        }
+        e += 1;
+    }
+    let base = mesh.count();
+    let mut label = 1;
+    while label <= config.count {
+        let avg = sums[label].mul(1.0 / counts[label] as f64);
+        vertex(mesh, positions, shapes, avg, origin, step, config.count == 1);
+        label += 1;
+    }
+    let mut local = EMPTY;
+    e = 0;
+    while e < 12 {
+        if config.label[e] != 0 {
+            local.vertices[e] = base + (config.label[e] - 1) as u32;
+        }
+        e += 1;
+    }
+    let mut axis = 0;
+    while axis < 3 {
+        if config.checker[axis] {
+            let b = (axis + 1) % 3;
+            let c = (axis + 2) % 3;
+            let mut j = 0;
+            while j < 2 {
+                let k = if d[0] < 0.0 { j } else { 1 - j };
+                let u = points[edge_at(b, j << c)];
+                let v = points[edge_at(c, k << b)];
+                let p = u.add(v).mul(0.5);
+                let id = vertex(mesh, positions, shapes, p, ZERO, step, false) + 1;
+                local.arcs[axis * 4 + j] = id;
+                local.arcs[axis * 4 + 2 + k] = id;
+                j += 1;
+            }
+        }
+        axis += 1;
+    }
+    cells[i] = local;
+    axis = 0;
+    while axis < 3 {
+        if config.label[axis * 4] != 0 {
+            link(
+                mesh,
+                positions,
+                shapes,
+                cells,
+                i,
+                row,
+                plane,
+                axis,
+                points[axis * 4],
+                step,
+                d[0] >= 0.0,
+            );
+        }
+        axis += 1;
+    }
+}
+
+pub fn extract(
+    objects: &[Shape],
+    materials: &[Material],
+    lo: V,
+    step: f64,
+    nx: usize,
+    ny: usize,
+    nz: usize,
+) -> Vec<u8> {
+    let index = Index::new(objects, nx * ny * nz >= 16384);
+    let shapes = &index;
+    let mut table = Vec::with_capacity(256);
+    let mut k = 0;
+    while k < 256 {
+        table.push(configure(k));
+        k += 1;
+    }
+    let row = nx + 1;
+    let plane = row * (ny + 1);
+    let mut grid = vec![0.0; 2 * plane];
+    let mut cells = vec![EMPTY; 2 * plane];
+    let mut mesh = Mesh::new(materials);
+    let mut positions = Vec::new();
+    let mut z = 0;
+    while z <= nz {
+        let top = (z % 2) * plane;
+        let mut y = 0;
+        while y <= ny {
+            let mut x = 0;
+            let mut last = 0.0;
+            let mut mask = 0usize;
+            while x <= nx {
+                let p = V {
+                    x: lo.x + x as f64 * step,
+                    y: lo.y + y as f64 * step,
+                    z: lo.z + z as f64 * step,
+                };
+                // A conservative value farther than one full step cannot
+                // touch a sign-changing axial edge. Resample near the surface.
+                let value = if last > step * 2.01 {
+                    last - step
+                } else if last < -step * 2.01 {
+                    last + step
+                } else {
+                    shapes.field(p).0
+                };
+                last = value;
+                let i = top + y * row + x;
+                grid[i] = sample(value, step);
+                if (x == 0 || y == 0 || z == 0 || x == nx || y == ny || z == nz) && value < 0.0 {
+                    // The dual construction needs an exterior layer.
+                    return Vec::new();
+                }
+                if z > 0 && y > 0 {
+                    let a = plane - top + (y - 1) * row + x;
+                    let b = i - row;
+                    mask = (mask >> 1) & 85;
+                    if grid[a] < 0.0 {
+                        mask |= 2;
+                    }
+                    if grid[a + row] < 0.0 {
+                        mask |= 8;
+                    }
+                    if grid[b] < 0.0 {
+                        mask |= 32;
+                    }
+                    if grid[i] < 0.0 {
+                        mask |= 128;
+                    }
+                    if x > 0 && mask != 0 && mask != 255 {
+                        let d = [
+                            grid[a - 1],
+                            grid[a],
+                            grid[a + row - 1],
+                            grid[a + row],
+                            grid[b - 1],
+                            grid[b],
+                            grid[i - 1],
+                            grid[i],
+                        ];
+                        let origin = V {
+                            x: p.x - step,
+                            y: p.y - step,
+                            z: p.z - step,
+                        };
+                        cell(
+                            &mut mesh,
+                            &mut positions,
+                            shapes,
+                            &mut cells,
+                            i,
+                            row,
+                            plane,
+                            origin,
+                            step,
+                            d,
+                            table[mask],
+                        );
+                    }
+                }
+                x += 1;
+            }
+            y += 1;
+        }
+        z += 1;
+    }
+    mesh.finish(NETS)
+}

@@ -1,0 +1,4 @@
+{"id":"location","probes":[[1.5,0.75,0.24],[1,0,0.24]]}
+{"id":"fit","sweeps":[[1.5,0.75,-0.4,1.5,0.75,0.9,0.16],[1.5,0.75,-0.4,1.5,0.75,0.9,0.19]]}
+{"id":"part","glb":"plate.glb","segments":64}
+{"id":"portrait","size":[360,540],"fit":true,"png":"plate.png"}

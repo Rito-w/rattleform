@@ -1,0 +1,43 @@
+{
+  "camera": {"eye":[1.25,-2,1],"target":[0,0,0.02],"fov":24},
+  "light": [2,-3,6],
+  "background": "#FFE5CB",
+  "floor": -0.47,
+  "materials": {
+    "honey":{"color":"#FFAF12","metal":0.18,"rough":0.25},
+    "red":{"color":"#F84925","metal":0.23,"rough":0.25},
+    "ivory":{"color":"#FFF8DB","metal":0.18,"rough":0.23},
+    "black":{"color":"#0D2039","metal":0.35,"rough":0.18},
+    "glass":{"color":"#081329","metal":0.2,"rough":0.13},
+    "turquoise":{"color":"#54FBE3","metal":0.08,"rough":0.18},
+    "peach":{"color":"#FF7254","metal":0.18,"rough":0.25}
+  },
+  "shapes": [
+    {"name":"hull","type":"box","at":[0.0,0.0,0.014],"material":"honey","size":[0.638,0.513,0.541],"round":0.227,"rotate":[0,0,43]},
+    {"name":"visor-trim","type":"box","at":[0.121396,-0.130181,0.022],"material":"ivory","size":[0.555,0.232,0.355],"round":0.113,"rotate":[0,0,43]},
+    {"name":"visor","type":"box","at":[0.145266,-0.155778,0.021],"material":"glass","size":[0.494,0.198,0.299],"round":0.093,"rotate":[0,0,43]},
+    {"name":"right-eye","type":"capsule","at":[0.288014,-0.160763,0.052],"material":"turquoise","radius":0.027,"height":0.06,"rotate":[0,0,43]},
+    {"name":"right-blush","type":"ellipsoid","at":[0.324492,-0.11991,-0.032],"material":"peach","size":[0.061,0.023,0.035],"rotate":[0,0,43]},
+    {"name":"right-joint","type":"cylinder","at":[0.227451,0.212101,0.022],"material":"black","radius":0.138,"height":0.084,"round":0.021,"rotate":[0,90,43]},
+    {"name":"right-ear","type":"cylinder","at":[0.269138,0.250975,0.022],"material":"red","radius":0.126,"height":0.09,"round":0.037,"rotate":[0,90,43]},
+    {"name":"right-light","type":"cylinder","at":[0.299855,0.279619,0.022],"material":"ivory","radius":0.069,"height":0.032,"round":0.013,"rotate":[0,90,43]},
+    {"name":"right-wing","type":"ellipsoid","at":[0.086982,0.302619,-0.039],"material":"ivory","size":[0.285,0.158,0.142],"rotate":[0,-26,43]},
+    {"name":"right-jet","type":"cylinder","at":[0.090688,0.084568,-0.251],"material":"black","radius":0.089,"height":0.103,"round":0.028,"rotate":[0,0,43]},
+    {"name":"right-thruster","type":"cylinder","at":[0.090688,0.084568,-0.299],"material":"turquoise","radius":0.066,"height":0.05,"round":0.02,"rotate":[0,0,43]},
+    {"name":"left-eye","type":"capsule","at":[0.140281,-0.298527,0.052],"material":"turquoise","radius":0.027,"height":0.06,"rotate":[0,0,43]},
+    {"name":"left-blush","type":"ellipsoid","at":[0.096983,-0.332066,-0.032],"material":"peach","size":[0.061,0.023,0.035],"rotate":[0,0,43]},
+    {"name":"left-joint","type":"cylinder","at":[-0.227451,-0.212101,0.022],"material":"black","radius":0.138,"height":0.084,"round":0.021,"rotate":[0,90,43]},
+    {"name":"left-ear","type":"cylinder","at":[-0.269138,-0.250975,0.022],"material":"red","radius":0.126,"height":0.09,"round":0.037,"rotate":[0,90,43]},
+    {"name":"left-light","type":"cylinder","at":[-0.299855,-0.279619,0.022],"material":"ivory","radius":0.069,"height":0.032,"round":0.013,"rotate":[0,90,43]},
+    {"name":"left-wing","type":"ellipsoid","at":[-0.307949,-0.06566,-0.039],"material":"ivory","size":[0.285,0.158,0.142],"rotate":[0,26,43]},
+    {"name":"left-jet","type":"cylinder","at":[-0.090688,-0.084568,-0.251],"material":"black","radius":0.089,"height":0.103,"round":0.028,"rotate":[0,0,43]},
+    {"name":"left-thruster","type":"cylinder","at":[-0.090688,-0.084568,-0.299],"material":"turquoise","radius":0.066,"height":0.05,"round":0.02,"rotate":[0,0,43]},
+    {"name":"smile-0","type":"capsule","at":[0.182749,-0.257558,-0.037360000000000004],"material":"ivory","radius":0.0115,"height":0.035101,"rotate":[0,127.0893,43]},
+    {"name":"smile-1","type":"capsule","at":[0.203227,-0.238462,-0.051472000000000004],"material":"ivory","radius":0.0115,"height":0.028875,"rotate":[0,104.144,43]},
+    {"name":"smile-2","type":"capsule","at":[0.223704,-0.219366,-0.051472000000000004],"material":"ivory","radius":0.0115,"height":0.028875,"rotate":[0,75.856,43]},
+    {"name":"smile-3","type":"capsule","at":[0.244182,-0.20027,-0.037360000000000004],"material":"ivory","radius":0.0115,"height":0.035101,"rotate":[0,52.9107,43]},
+    {"name":"collar","type":"cylinder","at":[0.0,0.0,0.277],"material":"black","radius":0.107,"height":0.062,"round":0.025,"rotate":[0,0,43]},
+    {"name":"mast","type":"capsule","at":[0.0,0.0,0.335],"material":"ivory","radius":0.024,"height":0.12,"rotate":[0,0,43]},
+    {"name":"beacon","type":"sphere","at":[0.0,0.0,0.407],"material":"red","radius":0.061,"rotate":[0,0,43]}
+  ]
+}

@@ -1,0 +1,8 @@
+/// A valid vertex index must never collide with glTF's restart marker.
+#[total]
+pub fn compact(index: u32, count: u32) -> u16
+    requires { index < count × count < 65536 }
+    ensures { result ≡ index × result < 65535 }
+{
+    index as u16
+}
