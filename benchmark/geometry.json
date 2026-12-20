@@ -1,15 +1,15 @@
 {
   "rattleform": {
-    "triangles": 94812,
-    "position_records": 47398,
+    "triangles": 2048,
+    "position_records": 1656,
     "dimensions": [
-      3.9998185634613037,
-      2.3999093770980835,
-      0.47990926163765835
+      4.0,
+      2.4000000953674316,
+      0.47999998927116394
     ],
-    "signed_volume": 3.799804041308536,
+    "signed_volume": 3.808304652325548,
     "genus": 5,
-    "glb_bytes": 2655508
+    "glb_bytes": 66260
   },
   "blender": {
     "triangles": 2280,

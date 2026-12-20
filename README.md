@@ -2,13 +2,11 @@
 
 **A local 3D engine for AI agents, written in Rattle.** Model a solid, ask whether a moving object fits, find a detour and export a playable GLB. The CPU renderer needs Python 3.9+ and the native engine. No Blender process, GPU, model API or Python packages are required.
 
-给 AI 用的三维引擎。用 JSON 建模，检查孔位和整段运动路径，遇到障碍时搜索绕行路线，导出带关键帧的 GLB 动画。支持批量请求和横竖屏自动取景。[操作指南](docs/agents.md) · [下载](https://github.com/Rito-w/rattleform/releases)
+给 AI 用的三维引擎。用 JSON 建模，检查孔位和整段运动路径，遇到障碍时搜索绕行路线，导出带关键帧的 GLB 动画。支持批量请求和横竖屏自动取景。[中文操作指南](docs/zh-CN.md) · [下载](https://github.com/Rito-w/rattleform/releases)
 
-| [Sprout · 45 shapes](examples/sprout.json) | [Submarine · 44 shapes](examples/submarine.json) |
-|---|---|
-| ![Sprout waving](docs/sprout.png) | ![Orange research submarine](docs/submarine.png) |
+[![Bee climbs to clear the gate and hovers above the other pad](docs/flight.webp)](https://github.com/Rito-w/rattleform/releases/download/v0.2.0/flight.mp4)
 
-Both images were rendered directly by the Rattle engine. Inspired by [Bob](https://github.com/Bndrwe/bob), Rattleform combines constructive solid geometry, implicit surfaces and sphere tracing.
+[Watch the four-second flight](https://github.com/Rito-w/rattleform/releases/download/v0.2.0/flight.mp4) · [Download the animated GLB](https://github.com/Rito-w/rattleform/releases/download/v0.2.0/flight.glb) · [Benchmarks](benchmark/README.md)
 
 ## Let an agent plan a flight
 
@@ -20,7 +18,27 @@ A straight path from one pad to the other hits the gate. The agent supplies two 
 ./rf examples/plate.json --batch --out-dir out/jobs < examples/jobs.jsonl
 ```
 
+The 0.52-radius check rejected the direct flight. The selected path climbed from Z = 1.10 to Z = 2.04. Blender imported the resulting GLB and [checked 97 poses](tests/blender_motion.py) from frame 0 through 96 without finding a mesh intersection. The animated preview above uses the GLB translation keys and a separate three-shot camera sequence.
+
 The [agent guide](docs/agents.md) explains collision witnesses, uncertain results, automatic framing, meshing and batch I/O. [Version 0.1 benchmarks](https://github.com/Rito-w/rattleform/tree/v0.1.0/benchmark) remain available for comparison.
+
+## Performance
+
+Fresh process GLB exports on an Apple M4, medians of seven measured runs. The 0.2 profile mesher and Bob both used 64-sided bores.
+
+| Part | Rattleform 0.1 | Rattleform 0.2 | Bob 0.1.10 |
+|---|---:|---:|---:|
+| 5 bores | 150.7 ms | 51.2 ms | **28.3 ms** |
+| 40 bores | 286.6 ms | **54.7 ms** | 305.7 ms |
+| 96 bores | 441.1 ms | **56.7 ms** | 1,055.6 ms |
+
+For 96 bores, maximum sampled radius error fell from 7.90% to 0.121%. Bob's 64-segment result had similar bore accuracy and lower total volume error. In a separate two-color, five-hole test, the warm host took 5.23 ms to export GLB with Rattleform and 14.22 ms with Blender 4.4.3. Blender's file was slightly smaller. [Full results, preview images and scripts](benchmark/README.md)
+
+| [Sprout · 45 shapes](examples/sprout.json) | [Submarine · 44 shapes](examples/submarine.json) |
+|---|---|
+| ![Sprout waving](docs/sprout.png) | ![Orange research submarine](docs/submarine.png) |
+
+Both images were rendered by Rattleform. Inspired by [Bob](https://github.com/Bndrwe/bob), this independent engine combines constructive solid geometry, implicit surfaces and sphere tracing.
 
 ## Try it
 
@@ -45,6 +63,8 @@ python3 tools/build.py /path/to/rattle-checkout
 ./rf examples/plate.json --probe 0 0 0.24 --probe 1 0 0.24
 ```
 
+The center of the bore reports `inside: false` and field +0.55. One unit to the right, the plate reports `inside: true` and field −0.24. A caller can test these facts after every edit. Points sample the continuous field. They do not certify the whole mesh.
+
 Check the whole bore with a moving ball too.
 
 ```sh
@@ -52,8 +72,6 @@ Check the whole bore with a moving ball too.
 ```
 
 The 0.16 ball clears the 0.18 bore. The 0.19 ball hits the wall. The report identifies the part and a witness point inside it.
-
-The center of the bore reports `inside: false` and field +0.55. One unit to the right, the plate reports `inside: true` and field −0.24. A caller can test these facts after every edit. Points sample the continuous field. They do not certify the whole mesh.
 
 ```sh
 echo '{"materials":{"red":{"color":"#e14330"}},"shapes":[{"name":"ball","type":"sphere","radius":1,"material":"red"}]}' | ./rf - --png out/ball.png
