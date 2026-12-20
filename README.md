@@ -10,6 +10,21 @@
 
 Both images were rendered directly by the Rattle engine. Inspired by [Bob](https://github.com/Bndrwe/bob), this independent implementation uses implicit surfaces, sphere tracing and marching tetrahedra.
 
+## Performance vs Blender
+
+Five-hole plate on Apple M4, CPU only, median of seven measured jobs. Each row includes building the part and writing the indicated file.
+
+| Job | Rattleform | Blender 4.4.3 |
+|---|---:|---:|
+| GLB, fresh process | **215 ms** | 1,128 ms |
+| GLB, warm host | 104 ms | **16 ms** |
+| PNG, fresh process | **508 ms** | 773 ms |
+| PNG, warm host | 414 ms | **302 ms** |
+
+For this one GLB job, launching Blender each time took 5.26× as long. With a warm host, Rattleform took 6.64× as long and produced a 45.6× larger file. Ratios use unrounded times. PNGs use different lighting algorithms at 720 × 480. [Images, settings, raw timings and scripts](benchmark/README.md)
+
+同一块五孔板，含启动时 Rattleform 更快，常驻批处理时 Blender 更快。两边都通过了网格检查，Blender 导出的模型更小。
+
 ## Try it
 
 You need Python 3.9+ and a built Rattle compiler with its matching library sources. Use the top-level checkout containing the `rattle/` folder.

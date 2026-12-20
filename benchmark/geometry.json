@@ -1,0 +1,26 @@
+{
+  "rattleform": {
+    "triangles": 94812,
+    "position_records": 47398,
+    "dimensions": [
+      3.9998185634613037,
+      2.3999093770980835,
+      0.47990926163765835
+    ],
+    "signed_volume": 3.799804041308536,
+    "genus": 5,
+    "glb_bytes": 2655508
+  },
+  "blender": {
+    "triangles": 2280,
+    "position_records": 1776,
+    "dimensions": [
+      4.0,
+      2.4000000953674316,
+      0.48000001907348633
+    ],
+    "signed_volume": 3.808393077920003,
+    "genus": 5,
+    "glb_bytes": 58200
+  }
+}
